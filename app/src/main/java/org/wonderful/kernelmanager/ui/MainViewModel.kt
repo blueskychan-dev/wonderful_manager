@@ -1,8 +1,10 @@
 package org.wonderful.kernelmanager.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,9 +13,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.wonderful.kernelmanager.data.FvTableInfo
+import org.wonderful.kernelmanager.data.KernelFlasher
 import org.wonderful.kernelmanager.data.KernelRepository
+import org.wonderful.kernelmanager.data.KernelZipInspect
 import org.wonderful.kernelmanager.data.LiveSnapshot
+import org.wonderful.kernelmanager.data.ProfileImportPreview
+import org.wonderful.kernelmanager.data.ProfileTransfer
 import org.wonderful.kernelmanager.data.SettingsStore
 import org.wonderful.kernelmanager.data.TuningProfile
 import org.wonderful.kernelmanager.hardware.HardwareDetector
@@ -30,22 +37,50 @@ data class BootSettingsState(
     val activeProfile: String = "Balanced",
 )
 
+data class GraphHistory(
+    val cpuPct: List<Float> = emptyList(),
+    val gpuPct: List<Float> = emptyList(),
+    val ioMbSec: List<Float> = emptyList(),
+)
+
+enum class FlashStage {
+    IDLE,
+    CONFIRM,
+    BACKING_UP,
+    FLASHING,
+    SUCCESS,
+    FAILED,
+}
+
+data class FlashSessionState(
+    val stage: FlashStage = FlashStage.IDLE,
+    val inspect: KernelZipInspect? = null,
+    val logs: List<String> = emptyList(),
+)
+
 data class MainUiState(
     val loading: Boolean = true,
     val hasRoot: Boolean = false,
     val profile: HardwareProfile? = null,
     val snapshot: LiveSnapshot? = null,
+    val graphHistory: GraphHistory = GraphHistory(),
+    val showOverviewGraphs: Boolean = true,
     val bootSettings: BootSettingsState = BootSettingsState(),
     val inspectedFvTable: FvTableInfo? = null,
+    val importPreview: ProfileImportPreview? = null,
+    val flashState: FlashSessionState = FlashSessionState(),
     val busy: Boolean = false,
     val message: String? = null,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
-    private val store = SettingsStore(app)
-    private val repo = KernelRepository(store)
+    private val appContext = app.applicationContext
+    private val store = SettingsStore(appContext)
+    private val repo = KernelRepository(appContext, store)
 
-    private val _state = MutableStateFlow(MainUiState())
+    private val _state = MutableStateFlow(
+        MainUiState(showOverviewGraphs = store.showOverviewGraphs)
+    )
     val state: StateFlow<MainUiState> = _state.asStateFlow()
 
     private var pollJob: Job? = null
@@ -58,14 +93,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _state.update { it.copy(loading = true) }
             val rooted = RootShell.probeRoot()
-            val hw = HardwareDetector.detect()
+            val hw = HardwareDetector.detect(appContext)
             val snap = runCatching { repo.poll(hw) }.getOrNull()
-            _state.update {
-                it.copy(
+            _state.update { prev ->
+                prev.copy(
                     loading = false,
                     hasRoot = rooted,
                     profile = hw,
                     snapshot = snap,
+                    graphHistory = snap?.let { appendHistory(prev.graphHistory, it) } ?: prev.graphHistory,
                     bootSettings = readBootSettings(),
                 )
             }
@@ -81,7 +117,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (_state.value.busy) continue
                 val snap = runCatching { repo.poll(hw) }.getOrNull()
                 if (snap != null) {
-                    _state.update { it.copy(snapshot = snap) }
+                    _state.update { prev ->
+                        prev.copy(
+                            snapshot = snap,
+                            graphHistory = appendHistory(prev.graphHistory, snap),
+                        )
+                    }
                 }
             }
         }
@@ -96,9 +137,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(message = null) }
     }
 
-    fun applySysfs(path: String, value: String, label: String? = null) {
+    fun setShowOverviewGraphs(show: Boolean) {
+        store.showOverviewGraphs = show
+        _state.update { it.copy(showOverviewGraphs = show) }
+    }
+
+    fun applySysfs(path: String, value: String, label: String? = null, persist: Boolean = true) {
         viewModelScope.launch {
-            val ok = repo.applySysfs(path, value)
+            val ok = repo.applySysfs(path, value, persist)
             pollOnce()
             _state.update {
                 it.copy(
@@ -170,6 +216,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun resizeZram(sizeMb: Int) {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val ok = repo.resizeZram(sizeMb)
+            pollOnce()
+            val label = if (sizeMb <= 0) "disabled" else "${sizeMb / 1024} GB"
+            _state.update {
+                it.copy(
+                    busy = false,
+                    bootSettings = readBootSettings(),
+                    message = if (ok) "ZRAM set to $label" else "Failed to resize ZRAM",
+                )
+            }
+        }
+    }
+
+    fun dropCaches() {
+        viewModelScope.launch {
+            val ok = repo.dropCaches()
+            pollOnce()
+            _state.update {
+                it.copy(message = if (ok) "Dropped clean page caches" else "Failed to drop caches")
+            }
+        }
+    }
+
+    fun setSelinuxEnforcing(enforcing: Boolean) {
+        viewModelScope.launch {
+            val ok = repo.setSelinuxEnforcing(enforcing)
+            pollOnce()
+            _state.update {
+                it.copy(
+                    message = if (ok) {
+                        "SELinux set to ${if (enforcing) "Enforcing" else "Permissive"}"
+                    } else {
+                        "Failed to switch SELinux mode"
+                    }
+                )
+            }
+        }
+    }
+
     fun applyProfile(preset: TuningProfile) {
         val hw = _state.value.profile ?: return
         viewModelScope.launch {
@@ -184,6 +272,177 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
         }
+    }
+
+    fun exportProfileToUri(uri: Uri) {
+        viewModelScope.launch {
+            val json = ProfileTransfer.exportToJson(store, _state.value.profile)
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    } ?: error("Cannot open output stream")
+                }.isSuccess
+            }
+            _state.update {
+                it.copy(message = if (ok) "Profile exported successfully" else "Failed to export profile")
+            }
+        }
+    }
+
+    fun inspectProfileImportUri(uri: Uri) {
+        viewModelScope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                runCatching {
+                    appContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+            }
+            if (raw.isNullOrBlank()) {
+                _state.update { it.copy(message = "Could not read selected profile file") }
+                return@launch
+            }
+            val parsed = ProfileTransfer.parseImportJson(raw, _state.value.profile)
+            parsed.onSuccess { preview ->
+                _state.update { it.copy(importPreview = preview) }
+            }.onFailure { err ->
+                _state.update { it.copy(message = "Invalid profile: ${err.message}") }
+            }
+        }
+    }
+
+    fun confirmImportProfile(applyNow: Boolean) {
+        val preview = _state.value.importPreview ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(importPreview = null, busy = true) }
+            val (applied, failed) = repo.importProfile(preview, applyNow)
+            pollOnce()
+            val msg = if (applyNow) {
+                if (failed == 0) "Imported & applied $applied tweaks" else "Imported ($applied applied, $failed skipped)"
+            } else {
+                "Imported ${preview.sysfsTweaks.size} tweaks & ${preview.voltageMargins.size} UV domains"
+            }
+            _state.update {
+                it.copy(
+                    busy = false,
+                    bootSettings = readBootSettings(),
+                    message = msg,
+                )
+            }
+        }
+    }
+
+    fun dismissImportPreview() {
+        _state.update { it.copy(importPreview = null) }
+    }
+
+    fun inspectKernelZipUri(uri: Uri) {
+        val codename = _state.value.profile?.deviceCodename ?: android.os.Build.DEVICE
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val res = KernelFlasher.inspectZip(appContext, uri, codename)
+            res.onSuccess { inspect ->
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        flashState = FlashSessionState(
+                            stage = FlashStage.CONFIRM,
+                            inspect = inspect,
+                            logs = emptyList(),
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        message = err.message ?: "Invalid AnyKernel3 archive",
+                    )
+                }
+            }
+        }
+    }
+
+    fun startKernelFlash(inspect: KernelZipInspect) {
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    busy = true,
+                    flashState = it.flashState.copy(
+                        stage = FlashStage.FLASHING,
+                        logs = listOf("==> Staging ${inspect.displayName}..."),
+                    ),
+                )
+            }
+            val outcome = KernelFlasher.flashAnyKernelZip(appContext, inspect) { line ->
+                _state.update { cur ->
+                    cur.copy(flashState = cur.flashState.copy(logs = cur.flashState.logs + line))
+                }
+            }
+            _state.update { cur ->
+                val finalLine = if (outcome.success) {
+                    "==> Flash succeeded (exit 0). Reboot to load the new kernel."
+                } else {
+                    "==> Flash failed (exit ${outcome.exitCode})."
+                }
+                cur.copy(
+                    busy = false,
+                    flashState = cur.flashState.copy(
+                        stage = if (outcome.success) FlashStage.SUCCESS else FlashStage.FAILED,
+                        logs = cur.flashState.logs + finalLine,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun backupBootPartitions() {
+        viewModelScope.launch {
+            val prevInspect = _state.value.flashState.inspect
+            _state.update {
+                it.copy(
+                    busy = true,
+                    flashState = FlashSessionState(
+                        stage = FlashStage.BACKING_UP,
+                        inspect = prevInspect,
+                        logs = listOf("==> Starting boot partition backup..."),
+                    ),
+                )
+            }
+            val res = KernelFlasher.backupBootPartitions { line ->
+                _state.update { cur ->
+                    cur.copy(flashState = cur.flashState.copy(logs = cur.flashState.logs + line))
+                }
+            }
+            _state.update { cur ->
+                val outLine = res.fold(
+                    onSuccess = { dir -> "==> Saved to $dir" },
+                    onFailure = { e -> "==> Backup error: ${e.message}" },
+                )
+                cur.copy(
+                    busy = false,
+                    flashState = cur.flashState.copy(
+                        stage = if (prevInspect != null) FlashStage.CONFIRM else {
+                            if (res.isSuccess) FlashStage.SUCCESS else FlashStage.FAILED
+                        },
+                        logs = cur.flashState.logs + outLine,
+                    ),
+                    message = if (res.isSuccess) "Boot partitions backed up to Downloads/WonderfulBackups" else "Backup failed",
+                )
+            }
+        }
+    }
+
+    fun rebootDevice(mode: String = "") {
+        viewModelScope.launch {
+            val ok = KernelFlasher.reboot(mode)
+            if (!ok) {
+                _state.update { it.copy(message = "Reboot command failed (check root)") }
+            }
+        }
+    }
+
+    fun dismissFlashDialog() {
+        _state.update { it.copy(flashState = FlashSessionState()) }
     }
 
     fun setApplyOnBoot(enabled: Boolean) {
@@ -216,8 +475,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val hw = _state.value.profile ?: return
         val snap = runCatching { repo.poll(hw) }.getOrNull()
         if (snap != null) {
-            _state.update { it.copy(snapshot = snap) }
+            _state.update { prev ->
+                prev.copy(
+                    snapshot = snap,
+                    graphHistory = appendHistory(prev.graphHistory, snap),
+                )
+            }
         }
+    }
+
+    private fun appendHistory(prev: GraphHistory, snap: LiveSnapshot): GraphHistory {
+        val maxSamples = 40
+        return GraphHistory(
+            cpuPct = (prev.cpuPct + snap.cpuUsagePct).takeLast(maxSamples),
+            gpuPct = (prev.gpuPct + snap.gpuUsagePct).takeLast(maxSamples),
+            ioMbSec = (prev.ioMbSec + snap.ioThroughputMbSec).takeLast(maxSamples),
+        )
     }
 
     private fun readBootSettings(): BootSettingsState = BootSettingsState(
@@ -225,7 +498,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         applyVoltageOnBoot = store.applyVoltageOnBoot,
         bootDelaySec = store.bootDelaySeconds,
         uvGuardTripped = store.uvBootGuardTripped,
-        savedTweaksCount = store.getSavedSysfsTweaks().size + (if (store.savedZramAlgo != null) 1 else 0),
+        savedTweaksCount = store.getSavedSysfsTweaks().size +
+            (if (store.savedZramAlgo != null) 1 else 0) +
+            (if (store.savedZramSizeMb >= 0) 1 else 0),
         savedUvCount = store.getSavedVoltageMargins().size,
         activeProfile = store.activeProfile,
     )

@@ -42,7 +42,7 @@ class ApplyOnBootService : Service() {
 
     private suspend fun runApply() {
         val store = SettingsStore(this)
-        val repo = KernelRepository(store)
+        val repo = KernelRepository(this, store)
         delay(store.bootDelaySeconds * 1000L)
 
         if (!RootShell.probeRoot()) {
@@ -55,8 +55,14 @@ class ApplyOnBootService : Service() {
             for ((path, value) in store.getSavedSysfsTweaks()) {
                 if (RootShell.writeFile(path, value)) applied++
             }
-            store.savedZramAlgo?.let { algo ->
-                if (repo.switchZramAlgorithm(algo)) applied++
+            val savedZramSize = store.savedZramSizeMb
+            if (savedZramSize >= 0) {
+                if (repo.resizeZram(savedZramSize)) applied++
+            }
+            if (savedZramSize != 0) {
+                store.savedZramAlgo?.let { algo ->
+                    if (repo.switchZramAlgorithm(algo)) applied++
+                }
             }
         }
 

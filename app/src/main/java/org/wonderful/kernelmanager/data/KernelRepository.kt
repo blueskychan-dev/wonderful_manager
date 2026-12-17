@@ -1,8 +1,15 @@
 package org.wonderful.kernelmanager.data
 
+import android.app.ActivityManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.SystemClock
 import org.wonderful.kernelmanager.hardware.GpuBackend
 import org.wonderful.kernelmanager.hardware.HardwareProfile
 import org.wonderful.kernelmanager.root.RootShell
+import kotlin.math.abs
 
 data class ClusterLiveState(
     val policyId: Int,
@@ -28,10 +35,17 @@ data class BatteryLiveState(
     val tempC: Float,
     val voltageMv: Int,
     val currentMa: Int,
+    val powerWatts: Float,
     val status: String,
     val bypassCharging: Boolean,
+    val chargeCurrentLimitMa: Int?,
+    val chargeVoltageLimitMv: Int?,
     val chargeStopLevel: Int?,
     val chargeStartLevel: Int?,
+    val adapterType: String?,
+    val adapterVoltageMv: Int?,
+    val adapterCurrentMa: Int?,
+    val adapterMaxWatts: Float?,
 )
 
 data class ThermalReading(
@@ -58,21 +72,49 @@ data class FvTableInfo(
     val rows: List<FvTableEntry>,
 )
 
+data class LedLiveState(
+    val brightness: Int,
+    val activeTrigger: String?,
+    val availableTriggers: List<String>,
+)
+
 data class SystemLiveState(
     val zramUsedMb: Long,
     val zramTotalMb: Long,
     val zramAlgo: String,
     val zramAvailableAlgos: List<String>,
+    val zramWritebackLimit: Long?,
     val mglruEnabled: Boolean?,
     val mglruMinTtlMs: Long?,
     val swappiness: Int?,
+    val vfsCachePressure: Int?,
+    val dirtyRatio: Int?,
+    val dirtyBgRatio: Int?,
+    val pageCluster: Int?,
+    val watermarkScaleFactor: Int?,
+    val thpMode: String?,
+    val thpAvailableModes: List<String>,
     val ioScheduler: String?,
     val ioAvailableSchedulers: List<String>,
     val readAheadKb: Int?,
+    val ioStats: Boolean?,
+    val ioAddRandom: Boolean?,
+    val ioRqAffinity: Int?,
+    val ioNrRequests: Int?,
+    val ioNoMerges: Int?,
+    val ufsClkScale: Boolean?,
+    val ufsClkGate: Boolean?,
     val tcpCongestion: String?,
     val tcpAvailableCongestions: List<String>,
     val defaultQdisc: String?,
+    val tcpEcn: Int?,
+    val tcpPlb: Boolean?,
+    val tcpFastOpen: Int?,
+    val tcpTimestamps: Boolean?,
+    val tcpSack: Boolean?,
     val powerEfficientWq: Boolean?,
+    val selinuxEnforcing: Boolean?,
+    val entropyAvail: Int?,
 )
 
 data class LiveSnapshot(
@@ -82,9 +124,13 @@ data class LiveSnapshot(
     val thermals: List<ThermalReading>,
     val bclCounters: List<BclCounter>,
     val voltageMarginsUv: Map<String, Int>,
+    val leds: Map<String, LedLiveState>,
     val system: SystemLiveState,
     val ramUsedMb: Long,
     val ramTotalMb: Long,
+    val cpuUsagePct: Float,
+    val gpuUsagePct: Float,
+    val ioThroughputMbSec: Float,
 )
 
 enum class TuningProfile(val title: String, val subtitle: String) {
@@ -94,7 +140,14 @@ enum class TuningProfile(val title: String, val subtitle: String) {
     GAMING("Gaming", "Max clocks, elevated GPU floor, optional bypass charging recommended"),
 }
 
-class KernelRepository(private val store: SettingsStore) {
+class KernelRepository(
+    private val context: Context,
+    private val store: SettingsStore,
+) {
+    private var prevCpuTotal: Long = -1L
+    private var prevCpuIdle: Long = -1L
+    private var prevIoSectors: Long = -1L
+    private var prevIoTimestampMs: Long = -1L
 
     suspend fun poll(profile: HardwareProfile): LiveSnapshot {
         val paths = mutableListOf<String>()
@@ -134,35 +187,73 @@ class KernelRepository(private val store: SettingsStore) {
             paths += d.marginPath
         }
 
+        for (led in profile.leds) {
+            paths += "${led.basePath}/brightness"
+            if (led.hasTrigger) paths += "${led.basePath}/trigger"
+        }
+
         paths += listOf(
             "/sys/class/power_supply/battery/capacity",
             "/sys/class/power_supply/battery/temp",
             "/sys/class/power_supply/battery/voltage_now",
             "/sys/class/power_supply/battery/current_now",
             "/sys/class/power_supply/battery/status",
+            "/sys/class/power_supply/usb/voltage_now",
+            "/sys/class/power_supply/usb/voltage_max",
+            "/sys/class/power_supply/usb/current_now",
+            "/sys/class/power_supply/usb/current_max",
+            "/sys/class/power_supply/usb/usb_type",
         )
         profile.charger.chargerDir?.let { cdir ->
             if (profile.charger.hasBypassCharging) paths += "$cdir/bypass_charging"
+            if (profile.charger.hasChargeCurrentLimit) paths += "$cdir/charge_current_limit_ma"
+            if (profile.charger.hasChargeVoltageLimit) paths += "$cdir/charge_voltage_limit_mv"
             if (profile.charger.hasChargeStopLevel) paths += "$cdir/charge_stop_level"
             if (profile.charger.hasChargeStartLevel) paths += "$cdir/charge_start_level"
+            paths += "$cdir/charging_type"
         }
 
         paths += listOf(
             "/sys/block/zram0/disksize",
             "/sys/block/zram0/mm_stat",
             "/sys/block/zram0/comp_algorithm",
+            "/sys/block/zram0/writeback_limit",
             "/sys/kernel/mm/lru_gen/enabled",
             "/sys/kernel/mm/lru_gen/min_ttl_ms",
+            "/sys/kernel/mm/transparent_hugepage/enabled",
             "/proc/sys/vm/swappiness",
+            "/proc/sys/vm/vfs_cache_pressure",
+            "/proc/sys/vm/dirty_ratio",
+            "/proc/sys/vm/dirty_background_ratio",
+            "/proc/sys/vm/page-cluster",
+            "/proc/sys/vm/watermark_scale_factor",
             "/proc/sys/net/ipv4/tcp_congestion_control",
             "/proc/sys/net/ipv4/tcp_available_congestion_control",
             "/proc/sys/net/core/default_qdisc",
+            "/proc/sys/net/ipv4/tcp_ecn",
+            "/proc/sys/net/ipv4/tcp_plb_enabled",
+            "/proc/sys/net/ipv4/tcp_fastopen",
+            "/proc/sys/net/ipv4/tcp_timestamps",
+            "/proc/sys/net/ipv4/tcp_sack",
             "/sys/module/workqueue/parameters/power_efficient",
+            "/sys/fs/selinux/enforce",
+            "/proc/sys/kernel/random/entropy_avail",
             "/proc/meminfo",
+            "/proc/stat",
         )
         profile.blockDevice?.let { dev ->
             paths += "/sys/block/$dev/queue/scheduler"
             paths += "/sys/block/$dev/queue/read_ahead_kb"
+            paths += "/sys/block/$dev/queue/iostats"
+            paths += "/sys/block/$dev/queue/add_random"
+            paths += "/sys/block/$dev/queue/rq_affinity"
+            paths += "/sys/block/$dev/queue/nr_requests"
+            paths += "/sys/block/$dev/queue/nomerges"
+            paths += "/sys/block/$dev/stat"
+        }
+        profile.ufsDir?.let { ufs ->
+            paths += "$ufs/clkscale_enable"
+            paths += "$ufs/clkgate_enable"
         }
 
         val data = RootShell.readFiles(paths)
@@ -211,21 +302,18 @@ class KernelRepository(private val store: SettingsStore) {
             margins[d.id] = data[d.marginPath]?.toIntOrNull() ?: 0
         }
 
-        val rawVolt = data["/sys/class/power_supply/battery/voltage_now"]?.toLongOrNull() ?: 0L
-        val voltMv = if (rawVolt > 100_000) (rawVolt / 1000L).toInt() else rawVolt.toInt()
-        val rawCurr = data["/sys/class/power_supply/battery/current_now"]?.toLongOrNull() ?: 0L
-        val currMa = if (kotlin.math.abs(rawCurr) > 10_000) (rawCurr / 1000L).toInt() else rawCurr.toInt()
-        val cdir = profile.charger.chargerDir
-        val battery = BatteryLiveState(
-            capacityPct = data["/sys/class/power_supply/battery/capacity"]?.toIntOrNull() ?: 0,
-            tempC = (data["/sys/class/power_supply/battery/temp"]?.toFloatOrNull() ?: 0f) / 10f,
-            voltageMv = voltMv,
-            currentMa = currMa,
-            status = data["/sys/class/power_supply/battery/status"] ?: "Unknown",
-            bypassCharging = cdir != null && data["$cdir/bypass_charging"] == "1",
-            chargeStopLevel = cdir?.let { data["$it/charge_stop_level"]?.toIntOrNull() },
-            chargeStartLevel = cdir?.let { data["$it/charge_start_level"]?.toIntOrNull() },
-        )
+        val ledStates = LinkedHashMap<String, LedLiveState>()
+        for (led in profile.leds) {
+            val br = data["${led.basePath}/brightness"]?.toIntOrNull() ?: 0
+            val (activeTrig, availTrigs) = if (led.hasTrigger) {
+                parseBracketSelection(data["${led.basePath}/trigger"])
+            } else {
+                null to emptyList()
+            }
+            ledStates[led.name] = LedLiveState(br, activeTrig, availTrigs.take(12))
+        }
+
+        val battery = buildBatteryState(profile, data)
 
         val (zramCur, zramAlgos) = parseBracketSelection(data["/sys/block/zram0/comp_algorithm"])
         val zramDiskBytes = data["/sys/block/zram0/disksize"]?.toLongOrNull() ?: 0L
@@ -238,6 +326,8 @@ class KernelRepository(private val store: SettingsStore) {
             parseBracketSelection(data["/sys/block/$it/queue/scheduler"])
         } ?: (null to emptyList())
 
+        val (thpCur, thpList) = parseBracketSelection(data["/sys/kernel/mm/transparent_hugepage/enabled"])
+
         val mglruRaw = data["/sys/kernel/mm/lru_gen/enabled"]
         val mglruOn = mglruRaw?.let {
             val cleaned = it.removePrefix("0x").removePrefix("0X")
@@ -247,27 +337,60 @@ class KernelRepository(private val store: SettingsStore) {
         val wqRaw = data["/sys/module/workqueue/parameters/power_efficient"]
         val wqOn = wqRaw?.let { it.equals("Y", ignoreCase = true) || it == "1" }
 
+        val bdev = profile.blockDevice
+        val ufs = profile.ufsDir
+
         val system = SystemLiveState(
             zramUsedMb = zramUsedBytes / (1024L * 1024L),
             zramTotalMb = zramDiskBytes / (1024L * 1024L),
             zramAlgo = zramCur ?: "unknown",
             zramAvailableAlgos = zramAlgos,
+            zramWritebackLimit = data["/sys/block/zram0/writeback_limit"]?.toLongOrNull(),
             mglruEnabled = mglruOn,
             mglruMinTtlMs = data["/sys/kernel/mm/lru_gen/min_ttl_ms"]?.toLongOrNull(),
             swappiness = data["/proc/sys/vm/swappiness"]?.toIntOrNull(),
+            vfsCachePressure = data["/proc/sys/vm/vfs_cache_pressure"]?.toIntOrNull(),
+            dirtyRatio = data["/proc/sys/vm/dirty_ratio"]?.toIntOrNull(),
+            dirtyBgRatio = data["/proc/sys/vm/dirty_background_ratio"]?.toIntOrNull(),
+            pageCluster = data["/proc/sys/vm/page-cluster"]?.toIntOrNull(),
+            watermarkScaleFactor = data["/proc/sys/vm/watermark_scale_factor"]?.toIntOrNull(),
+            thpMode = thpCur,
+            thpAvailableModes = thpList,
             ioScheduler = ioCur,
             ioAvailableSchedulers = ioList,
-            readAheadKb = profile.blockDevice?.let { data["/sys/block/$it/queue/read_ahead_kb"]?.toIntOrNull() },
+            readAheadKb = bdev?.let { data["/sys/block/$it/queue/read_ahead_kb"]?.toIntOrNull() },
+            ioStats = bdev?.let { parseBool01(data["/sys/block/$it/queue/iostats"]) },
+            ioAddRandom = bdev?.let { parseBool01(data["/sys/block/$it/queue/add_random"]) },
+            ioRqAffinity = bdev?.let { data["/sys/block/$it/queue/rq_affinity"]?.toIntOrNull() },
+            ioNrRequests = bdev?.let { data["/sys/block/$it/queue/nr_requests"]?.toIntOrNull() },
+            ioNoMerges = bdev?.let { data["/sys/block/$it/queue/nomerges"]?.toIntOrNull() },
+            ufsClkScale = ufs?.let { parseBool01(data["$it/clkscale_enable"]) },
+            ufsClkGate = ufs?.let { parseBool01(data["$it/clkgate_enable"]) },
             tcpCongestion = data["/proc/sys/net/ipv4/tcp_congestion_control"],
             tcpAvailableCongestions = data["/proc/sys/net/ipv4/tcp_available_congestion_control"]
                 ?.split(Regex("\\s+"))?.filter { it.isNotBlank() } ?: emptyList(),
             defaultQdisc = data["/proc/sys/net/core/default_qdisc"],
+            tcpEcn = data["/proc/sys/net/ipv4/tcp_ecn"]?.toIntOrNull(),
+            tcpPlb = parseBool01(data["/proc/sys/net/ipv4/tcp_plb_enabled"]),
+            tcpFastOpen = data["/proc/sys/net/ipv4/tcp_fastopen"]?.toIntOrNull(),
+            tcpTimestamps = parseBool01(data["/proc/sys/net/ipv4/tcp_timestamps"]),
+            tcpSack = parseBool01(data["/proc/sys/net/ipv4/tcp_sack"]),
             powerEfficientWq = wqOn,
+            selinuxEnforcing = parseBool01(data["/sys/fs/selinux/enforce"]),
+            entropyAvail = data["/proc/sys/kernel/random/entropy_avail"]?.toIntOrNull(),
         )
 
-        val (ramUsed, ramTotal) = parseMeminfo(data["/proc/meminfo"].orEmpty())
+        val (ramUsed, ramTotal) = readRamUsage(data["/proc/meminfo"])
         val thermals = pollThermals()
         val bcl = profile.bclDir?.let { pollBcl(it) } ?: emptyList()
+
+        val cpuPct = computeCpuUsagePct(data["/proc/stat"], clusterStates, profile)
+        val gpuPct = gpuState?.utilizationPct?.toFloat()?.coerceIn(0f, 100f)
+            ?: gpuState?.let { g ->
+                val max = profile.gpu.availableFreqsKhz.lastOrNull()?.coerceAtLeast(1L) ?: 1L
+                ((g.curKhz.toFloat() / max.toFloat()) * 100f).coerceIn(0f, 100f)
+            } ?: 0f
+        val ioMbSec = bdev?.let { computeIoMbSec(data["/sys/block/$it/stat"]) } ?: 0f
 
         return LiveSnapshot(
             clusters = clusterStates,
@@ -276,13 +399,163 @@ class KernelRepository(private val store: SettingsStore) {
             thermals = thermals,
             bclCounters = bcl,
             voltageMarginsUv = margins,
+            leds = ledStates,
             system = system,
             ramUsedMb = ramUsed,
             ramTotalMb = ramTotal,
+            cpuUsagePct = cpuPct,
+            gpuUsagePct = gpuPct,
+            ioThroughputMbSec = ioMbSec,
         )
     }
 
+    private fun computeCpuUsagePct(
+        procStat: String?,
+        clusters: List<ClusterLiveState>,
+        profile: HardwareProfile,
+    ): Float {
+        if (!procStat.isNullOrBlank()) {
+            val first = procStat.lineSequence().firstOrNull { it.startsWith("cpu ") }
+            if (first != null) {
+                val nums = first.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
+                if (nums.size >= 4) {
+                    val idle = nums[3] + (nums.getOrNull(4) ?: 0L)
+                    val total = nums.sum()
+                    val dTotal = total - prevCpuTotal
+                    val dIdle = idle - prevCpuIdle
+                    val prevValid = prevCpuTotal >= 0L && dTotal > 0L
+                    prevCpuTotal = total
+                    prevCpuIdle = idle
+                    if (prevValid) {
+                        return (((dTotal - dIdle).toFloat() / dTotal.toFloat()) * 100f).coerceIn(0f, 100f)
+                    }
+                }
+            }
+        }
+        // Fallback: average normalized clock ratio across clusters
+        if (clusters.isNotEmpty()) {
+            var sum = 0f
+            var count = 0
+            for (c in clusters) {
+                val ceil = profile.clusters.find { it.policyId == c.policyId }
+                    ?.availableFreqsKhz?.lastOrNull()?.coerceAtLeast(1L) ?: c.maxKhz.coerceAtLeast(1L)
+                if (c.curKhz > 0L) {
+                    sum += (c.curKhz.toFloat() / ceil.toFloat()) * 100f
+                    count++
+                }
+            }
+            if (count > 0) return (sum / count).coerceIn(0f, 100f)
+        }
+        return 0f
+    }
+
+    private fun computeIoMbSec(blockStat: String?): Float {
+        if (blockStat.isNullOrBlank()) return 0f
+        val cols = blockStat.trim().split(Regex("\\s+")).mapNotNull { it.toLongOrNull() }
+        // /sys/block/<dev>/stat: col[2] = sectors read, col[6] = sectors written (512B each)
+        if (cols.size < 7) return 0f
+        val sectors = cols[2] + cols[6]
+        val now = SystemClock.elapsedRealtime()
+        val prevSec = prevIoSectors
+        val prevTs = prevIoTimestampMs
+        prevIoSectors = sectors
+        prevIoTimestampMs = now
+        if (prevSec < 0L || prevTs < 0L || now <= prevTs || sectors < prevSec) return 0f
+        val deltaBytes = (sectors - prevSec) * 512.0
+        val deltaSec = (now - prevTs) / 1000.0
+        return (deltaBytes / (1024.0 * 1024.0) / deltaSec).toFloat().coerceAtLeast(0f)
+    }
+
+    private fun buildBatteryState(profile: HardwareProfile, data: Map<String, String>): BatteryLiveState {
+        val intent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+
+        val sysCap = data["/sys/class/power_supply/battery/capacity"]?.toIntOrNull()
+        val apiCap = intent?.let {
+            val level = it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = it.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            if (level >= 0 && scale > 0) (level * 100) / scale else null
+        }
+
+        val sysTemp = data["/sys/class/power_supply/battery/temp"]?.toFloatOrNull()?.let { it / 10f }
+        val apiTemp = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            ?.takeIf { it != Int.MIN_VALUE }?.let { it / 10f }
+
+        val rawVolt = data["/sys/class/power_supply/battery/voltage_now"]?.toLongOrNull()
+        val sysVoltMv = rawVolt?.let { if (it > 100_000) (it / 1000L).toInt() else it.toInt() }
+        val apiVoltMv = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)?.takeIf { it > 0 }
+
+        val rawCurr = data["/sys/class/power_supply/battery/current_now"]?.toLongOrNull()
+        val sysCurrMa = rawCurr?.let { if (abs(it) > 10_000) (it / 1000L).toInt() else it.toInt() }
+        val apiCurrMa = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+            ?.takeIf { it != Int.MIN_VALUE }
+            ?.let { if (abs(it) > 10_000) it / 1000 else it }
+
+        val apiStatus = when (intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)) {
+            BatteryManager.BATTERY_STATUS_CHARGING -> "Charging"
+            BatteryManager.BATTERY_STATUS_DISCHARGING -> "Discharging"
+            BatteryManager.BATTERY_STATUS_FULL -> "Full"
+            BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "Not charging"
+            else -> "Unknown"
+        }
+
+        val voltMv = sysVoltMv ?: apiVoltMv ?: 0
+        val currMa = sysCurrMa ?: apiCurrMa ?: 0
+        val watts = (voltMv / 1000f) * (currMa / 1000f)
+
+        val cdir = profile.charger.chargerDir
+        val rawUsbV = data["/sys/class/power_supply/usb/voltage_now"]?.toLongOrNull()
+        val rawUsbI = data["/sys/class/power_supply/usb/current_now"]?.toLongOrNull()
+        val rawUsbVmax = data["/sys/class/power_supply/usb/voltage_max"]?.toLongOrNull()
+        val rawUsbImax = data["/sys/class/power_supply/usb/current_max"]?.toLongOrNull()
+        val usbVMv = rawUsbV?.let { if (it > 100_000) (it / 1000L).toInt() else it.toInt() }?.takeIf { it > 0 }
+        val usbIMa = rawUsbI?.let { if (abs(it) > 10_000) (it / 1000L).toInt() else it.toInt() }?.takeIf { it > 0 }
+        val usbMaxW = if (rawUsbVmax != null && rawUsbImax != null && rawUsbVmax > 0 && rawUsbImax > 0) {
+            val v = if (rawUsbVmax > 100_000) rawUsbVmax / 1_000_000f else rawUsbVmax / 1000f
+            val a = if (rawUsbImax > 10_000) rawUsbImax / 1_000_000f else rawUsbImax / 1000f
+            (v * a).takeIf { it > 0.1f }
+        } else {
+            null
+        }
+        val usbType = cdir?.let { data["$it/charging_type"]?.takeIf { s -> s.isNotBlank() && s != "Unknown" } }
+            ?: parseBracketSelection(data["/sys/class/power_supply/usb/usb_type"]).first?.takeIf { it != "Unknown" }
+
+        return BatteryLiveState(
+            capacityPct = sysCap ?: apiCap ?: 0,
+            tempC = sysTemp ?: apiTemp ?: 0f,
+            voltageMv = voltMv,
+            currentMa = currMa,
+            powerWatts = watts,
+            status = data["/sys/class/power_supply/battery/status"]?.takeIf { it.isNotBlank() } ?: apiStatus,
+            bypassCharging = cdir != null && data["$cdir/bypass_charging"] == "1",
+            chargeCurrentLimitMa = cdir?.let { data["$it/charge_current_limit_ma"]?.toIntOrNull() },
+            chargeVoltageLimitMv = cdir?.let { data["$it/charge_voltage_limit_mv"]?.toIntOrNull() },
+            chargeStopLevel = cdir?.let { data["$it/charge_stop_level"]?.toIntOrNull() },
+            chargeStartLevel = cdir?.let { data["$it/charge_start_level"]?.toIntOrNull() },
+            adapterType = usbType,
+            adapterVoltageMv = usbVMv,
+            adapterCurrentMa = usbIMa,
+            adapterMaxWatts = usbMaxW,
+        )
+    }
+
+    private fun readRamUsage(meminfoRaw: String?): Pair<Long, Long> {
+        if (!meminfoRaw.isNullOrBlank()) {
+            val parsed = parseMeminfo(meminfoRaw)
+            if (parsed.second > 0L) return parsed
+        }
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return 0L to 0L
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        val totalMb = info.totalMem / (1024L * 1024L)
+        val usedMb = ((info.totalMem - info.availMem).coerceAtLeast(0L)) / (1024L * 1024L)
+        return usedMb to totalMb
+    }
+
     private suspend fun pollThermals(): List<ThermalReading> {
+        if (!RootShell.isRootAvailable) return emptyList()
         val out = RootShell.exec(
             """
             for z in /sys/class/thermal/thermal_zone*; do
@@ -307,6 +580,7 @@ class KernelRepository(private val store: SettingsStore) {
     }
 
     private suspend fun pollBcl(bclDir: String): List<BclCounter> {
+        if (!RootShell.isRootAvailable) return emptyList()
         val names = listOf(
             "vdroop1_count", "vdroop2_count", "batoilo_count",
             "ocp_cpu1_count", "ocp_cpu2_count", "ocp_gpu_count", "ocp_tpu_count"
@@ -392,6 +666,71 @@ class KernelRepository(private val store: SettingsStore) {
         return ok
     }
 
+    suspend fun resizeZram(sizeMb: Int): Boolean {
+        val bytes = sizeMb.toLong() * 1024L * 1024L
+        val cmd = if (sizeMb <= 0) {
+            """
+            swapoff /dev/block/zram0 2>/dev/null || true
+            echo 1 > /sys/block/zram0/reset || exit 1
+            """.trimIndent()
+        } else {
+            """
+            ALGO=$(tr ' ' '\n' < /sys/block/zram0/comp_algorithm 2>/dev/null | grep '^\[' | tr -d '[]')
+            swapoff /dev/block/zram0 2>/dev/null || true
+            echo 1 > /sys/block/zram0/reset || exit 1
+            [ -n "${'$'}ALGO" ] && echo "${'$'}ALGO" > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+            echo $bytes > /sys/block/zram0/disksize || exit 1
+            mkswap /dev/block/zram0 >/dev/null || exit 1
+            swapon /dev/block/zram0 || exit 1
+            """.trimIndent()
+        }
+        val ok = RootShell.exec(cmd).ok
+        if (ok) store.savedZramSizeMb = sizeMb
+        return ok
+    }
+
+    suspend fun dropCaches(): Boolean {
+        return RootShell.exec("sync && echo 3 > /proc/sys/vm/drop_caches").ok
+    }
+
+    suspend fun setSelinuxEnforcing(enforcing: Boolean): Boolean {
+        val v = if (enforcing) "1" else "0"
+        return RootShell.exec("setenforce $v").ok
+    }
+
+    suspend fun importProfile(preview: ProfileImportPreview, applyNow: Boolean): Pair<Int, Int> {
+        store.clearAllTweaks()
+        store.activeProfile = preview.activeProfile
+        store.applyOnBoot = preview.applyOnBoot
+        store.applyVoltageOnBoot = preview.applyVoltageOnBoot
+        store.bootDelaySeconds = preview.bootDelaySeconds
+        store.savedZramAlgo = preview.zramAlgo
+        store.savedZramSizeMb = preview.zramSizeMb
+
+        var applied = 0
+        var failed = 0
+
+        for ((path, value) in preview.sysfsTweaks) {
+            store.saveSysfsTweak(path, value)
+            if (applyNow && RootShell.isRootAvailable) {
+                if (RootShell.writeFile(path, value)) applied++ else failed++
+            }
+        }
+        for ((path, uv) in preview.voltageMargins) {
+            store.saveVoltageMargin(path, uv)
+            if (applyNow && RootShell.isRootAvailable) {
+                if (RootShell.writeFile(path, uv.toString())) applied++ else failed++
+            }
+        }
+        if (applyNow && RootShell.isRootAvailable && preview.zramSizeMb >= 0) {
+            if (resizeZram(preview.zramSizeMb)) applied++ else failed++
+        }
+        if (applyNow && RootShell.isRootAvailable && preview.zramAlgo != null && preview.zramSizeMb != 0) {
+            if (switchZramAlgorithm(preview.zramAlgo)) applied++ else failed++
+        }
+        return applied to failed
+    }
+
     suspend fun applyProfile(profile: HardwareProfile, preset: TuningProfile) {
         val lastIdx = profile.clusters.lastIndex
         when (preset) {
@@ -426,7 +765,6 @@ class KernelRepository(private val store: SettingsStore) {
             TuningProfile.BATTERY -> {
                 for ((idx, c) in profile.clusters.withIndex()) {
                     c.availableFreqsKhz.firstOrNull()?.let { applySysfs("${c.basePath}/scaling_min_freq", it.toString()) }
-                    // Cap mid/prime at ~70-75% of max frequency to stay in the sweet spot of the V/F curve.
                     val capIdx = if (idx == lastIdx && c.availableFreqsKhz.size > 4) {
                         (c.availableFreqsKhz.size * 2) / 3
                     } else if (idx > 0 && c.availableFreqsKhz.size > 3) {
@@ -494,6 +832,15 @@ class KernelRepository(private val store: SettingsStore) {
             }
         }
         store.activeProfile = preset.title
+    }
+
+    private fun parseBool01(raw: String?): Boolean? {
+        val v = raw?.trim() ?: return null
+        return when {
+            v == "1" || v.equals("Y", ignoreCase = true) || v.equals("true", ignoreCase = true) -> true
+            v == "0" || v.equals("N", ignoreCase = true) || v.equals("false", ignoreCase = true) -> false
+            else -> null
+        }
     }
 
     private fun parseBracketSelection(raw: String?): Pair<String?, List<String>> {

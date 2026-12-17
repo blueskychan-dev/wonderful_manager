@@ -21,6 +21,7 @@ data class ShellResult(
 /**
  * Persistent root shell backed by `su`. Keeping a single session alive avoids
  * spawning dozens of su processes every time the dashboard polls sysfs.
+ * Falls back to direct readable file I/O when running without root.
  */
 object RootShell {
     private val mutex = Mutex()
@@ -68,6 +69,22 @@ object RootShell {
         val rooted = res.ok && res.stdout.trim() == "0"
         isRootAvailable = rooted
         return rooted
+    }
+
+    /**
+     * Execute a lightweight non-root command (e.g. `getprop`, `uname`).
+     */
+    suspend fun execLocal(vararg args: String): ShellResult = withContext(Dispatchers.IO) {
+        try {
+            val pb = ProcessBuilder(*args)
+            pb.redirectErrorStream(true)
+            val p = pb.start()
+            val out = p.inputStream.bufferedReader().use { it.readText().trim() }
+            val code = p.waitFor()
+            ShellResult(code, out)
+        } catch (_: Throwable) {
+            ShellResult(-1, "")
+        }
     }
 
     suspend fun exec(command: String): ShellResult = withContext(Dispatchers.IO) {
@@ -120,15 +137,30 @@ object RootShell {
             }
         } catch (_: Throwable) {
         }
+        if (!isRootAvailable) return@withContext null
         val res = exec("cat ${shellQuote(path)} 2>/dev/null")
         if (res.ok) res.stdout.trim() else null
     }
 
     /**
      * Read multiple sysfs paths in a single root shell round-trip.
+     * When unrooted, falls back to direct reads of world-readable nodes.
      */
-    suspend fun readFiles(paths: List<String>): Map<String, String> {
-        if (paths.isEmpty()) return emptyMap()
+    suspend fun readFiles(paths: List<String>): Map<String, String> = withContext(Dispatchers.IO) {
+        if (paths.isEmpty()) return@withContext emptyMap()
+        if (!isRootAvailable) {
+            val map = LinkedHashMap<String, String>(paths.size)
+            for (p in paths) {
+                runCatching {
+                    val f = File(p)
+                    if (f.canRead()) {
+                        map[p] = f.readText().trim()
+                    }
+                }
+            }
+            return@withContext map
+        }
+
         val sep = "__WM_FSEP__"
         val sb = StringBuilder()
         for (p in paths) {
@@ -138,7 +170,7 @@ object RootShell {
                 .append("; cat ").append(q).append(" 2>/dev/null; printf '\\n'; fi\n")
         }
         val res = exec(sb.toString())
-        if (res.stdout.isEmpty()) return emptyMap()
+        if (res.stdout.isEmpty()) return@withContext emptyMap()
 
         val map = LinkedHashMap<String, String>(paths.size)
         var currentKey: String? = null
@@ -154,25 +186,30 @@ object RootShell {
             }
         }
         currentKey?.let { map[it] = buf.toString().trim() }
-        return map
+        map
     }
 
-    suspend fun exists(path: String): Boolean {
-        val f = File(path)
-        if (f.exists()) return true
-        return exec("[ -e ${shellQuote(path)} ]").ok
+    suspend fun exists(path: String): Boolean = withContext(Dispatchers.IO) {
+        if (runCatching { File(path).exists() }.getOrDefault(false)) return@withContext true
+        if (!isRootAvailable) return@withContext false
+        exec("[ -e ${shellQuote(path)} ]").ok
     }
 
-    suspend fun listDir(path: String): List<String> {
+    suspend fun listDir(path: String): List<String> = withContext(Dispatchers.IO) {
+        if (!isRootAvailable) {
+            return@withContext runCatching {
+                File(path).list()?.toList().orEmpty()
+            }.getOrDefault(emptyList())
+        }
         val res = exec("ls -1 ${shellQuote(path)} 2>/dev/null")
-        if (!res.ok || res.stdout.isBlank()) return emptyList()
-        return res.stdout.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (!res.ok || res.stdout.isBlank()) return@withContext emptyList()
+        res.stdout.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
     }
 
     suspend fun writeFile(path: String, value: String): Boolean {
+        if (!isRootAvailable) return false
         val qPath = shellQuote(path)
         val qVal = shellQuote(value)
-        // Temporarily ensure owner-write on readonly cpufreq/sysfs knobs where needed.
         val res = exec("chmod 0644 $qPath 2>/dev/null; printf '%s' $qVal > $qPath")
         return res.ok
     }

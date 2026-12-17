@@ -6,6 +6,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,6 +25,7 @@ import org.wonderful.kernelmanager.ui.MainUiState
 import org.wonderful.kernelmanager.ui.components.ChipSelector
 import org.wonderful.kernelmanager.ui.components.DropdownSelectorRow
 import org.wonderful.kernelmanager.ui.components.SectionHeader
+import org.wonderful.kernelmanager.ui.components.SettingTips
 import org.wonderful.kernelmanager.ui.components.SliderSettingRow
 import org.wonderful.kernelmanager.ui.components.SwitchSettingRow
 import org.wonderful.kernelmanager.ui.components.TonalCard
@@ -40,7 +45,25 @@ fun ComputeScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { SectionHeader("CPU Clusters") }
+        item {
+            SectionHeader(
+                title = "CPU Clusters",
+                icon = Icons.Rounded.Memory,
+                tip = SettingTips.cpuClusters,
+            )
+        }
+
+        if (hw.clusters.isEmpty()) {
+            item {
+                TonalCard {
+                    Text(
+                        text = "CPU frequency policies are not readable without root on this device.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
 
         for (spec in hw.clusters) {
             item(key = "cpu_${spec.policyId}") {
@@ -103,6 +126,7 @@ fun ComputeScreen(
                             valueRange = 500f..10000f,
                             steps = 18,
                             enabled = state.hasRoot,
+                            tip = SettingTips.schedutilRateLimit,
                             onValueChange = { sliderVal = (it / 500f).roundToInt() * 500f },
                             onValueChangeFinished = {
                                 onApplySysfs(
@@ -119,12 +143,16 @@ fun ComputeScreen(
 
         if (hw.hasPowerEfficientWq) {
             item {
+                SectionHeader(title = "Scheduler & Workqueues", icon = Icons.Rounded.Tune)
+            }
+            item {
                 TonalCard {
                     SwitchSettingRow(
                         title = "Power-efficient workqueues",
-                        subtitle = "Allow unbound workqueues to migrate to awake CPUs instead of waking idle cores",
+                        subtitle = "Migrate unbound workqueues to awake CPUs instead of waking idle cores",
                         checked = snap?.system?.powerEfficientWq == true,
                         enabled = state.hasRoot,
+                        tip = SettingTips.powerEfficientWq,
                         onCheckedChange = { enabled ->
                             onApplySysfs(
                                 "/sys/module/workqueue/parameters/power_efficient",
@@ -138,7 +166,13 @@ fun ComputeScreen(
         }
 
         if (hw.gpu.backend != GpuBackend.NONE) {
-            item { SectionHeader("GPU") }
+            item {
+                SectionHeader(
+                    title = "GPU",
+                    icon = Icons.Rounded.GraphicEq,
+                    tip = SettingTips.gpuControl,
+                )
+            }
             item {
                 val gpu = snap?.gpu
                 val freqOptions = hw.gpu.availableFreqsKhz.map { it.toString() to formatKhz(it) }
@@ -205,6 +239,7 @@ fun ComputeScreen(
                             valueRange = 0f..5000f,
                             steps = 9,
                             enabled = state.hasRoot,
+                            tip = SettingTips.gpuControl,
                             onValueChange = { hr = (it / 500f).roundToInt() * 500f },
                             onValueChangeFinished = {
                                 onApplySysfs(

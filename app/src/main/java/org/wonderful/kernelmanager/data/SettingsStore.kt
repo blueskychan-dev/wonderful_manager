@@ -38,6 +38,14 @@ class SettingsStore(context: Context) {
         get() = prefs.getString(KEY_ZRAM_ALGO, null)
         set(value) = prefs.edit().putString(KEY_ZRAM_ALGO, value).apply()
 
+    var savedZramSizeMb: Int
+        get() = prefs.getInt(KEY_ZRAM_SIZE_MB, -1)
+        set(value) = prefs.edit().putInt(KEY_ZRAM_SIZE_MB, value).apply()
+
+    var showOverviewGraphs: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_GRAPHS, true)
+        set(value) = prefs.edit().putBoolean(KEY_SHOW_GRAPHS, value).apply()
+
     var activeProfile: String
         get() = prefs.getString(KEY_ACTIVE_PROFILE, "Balanced") ?: "Balanced"
         set(value) = prefs.edit().putString(KEY_ACTIVE_PROFILE, value).apply()
@@ -92,6 +100,7 @@ class SettingsStore(context: Context) {
             }
         }
         editor.remove(KEY_ZRAM_ALGO)
+        editor.remove(KEY_ZRAM_SIZE_MB)
         editor.putBoolean(KEY_UV_GUARD_TRIPPED, false)
         editor.putBoolean(KEY_UV_IN_PROGRESS, false)
         editor.apply()
@@ -107,6 +116,8 @@ class SettingsStore(context: Context) {
         private const val KEY_UV_GUARD_TRIPPED = "uv_guard_tripped"
         private const val KEY_UV_IN_PROGRESS = "uv_in_progress"
         private const val KEY_ZRAM_ALGO = "zram_algo"
+        private const val KEY_ZRAM_SIZE_MB = "zram_size_mb"
+        private const val KEY_SHOW_GRAPHS = "show_overview_graphs"
         private const val KEY_ACTIVE_PROFILE = "active_profile"
     }
 }
