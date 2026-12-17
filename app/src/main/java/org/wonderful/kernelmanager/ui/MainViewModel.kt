@@ -26,6 +26,7 @@ import org.wonderful.kernelmanager.data.TuningProfile
 import org.wonderful.kernelmanager.hardware.HardwareDetector
 import org.wonderful.kernelmanager.hardware.HardwareProfile
 import org.wonderful.kernelmanager.root.RootShell
+import java.util.concurrent.atomic.AtomicLong
 
 data class BootSettingsState(
     val applyOnBoot: Boolean = false,
@@ -65,6 +66,7 @@ data class MainUiState(
     val snapshot: LiveSnapshot? = null,
     val graphHistory: GraphHistory = GraphHistory(),
     val showOverviewGraphs: Boolean = true,
+    val idroidModeEnabled: Boolean = false,
     val bootSettings: BootSettingsState = BootSettingsState(),
     val inspectedFvTable: FvTableInfo? = null,
     val importPreview: ProfileImportPreview? = null,
@@ -79,11 +81,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = KernelRepository(appContext, store)
 
     private val _state = MutableStateFlow(
-        MainUiState(showOverviewGraphs = store.showOverviewGraphs)
+        MainUiState(
+            showOverviewGraphs = store.showOverviewGraphs,
+            idroidModeEnabled = store.idroidModeEnabled,
+        )
     )
     val state: StateFlow<MainUiState> = _state.asStateFlow()
 
     private var pollJob: Job? = null
+    // Monotonic mutation guard: any in-flight poll that started before a user
+    // write is discarded so sliders/switches never snap back to stale values.
+    private val mutationGen = AtomicLong(0L)
 
     init {
         refreshHardware()
@@ -91,19 +99,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshHardware() {
         viewModelScope.launch {
+            val gen = mutationGen.incrementAndGet()
             _state.update { it.copy(loading = true) }
             val rooted = RootShell.probeRoot()
             val hw = HardwareDetector.detect(appContext)
             val snap = runCatching { repo.poll(hw) }.getOrNull()
-            _state.update { prev ->
-                prev.copy(
-                    loading = false,
-                    hasRoot = rooted,
-                    profile = hw,
-                    snapshot = snap,
-                    graphHistory = snap?.let { appendHistory(prev.graphHistory, it) } ?: prev.graphHistory,
-                    bootSettings = readBootSettings(),
-                )
+            if (mutationGen.get() == gen) {
+                _state.update { prev ->
+                    prev.copy(
+                        loading = false,
+                        hasRoot = rooted,
+                        profile = hw,
+                        snapshot = snap,
+                        graphHistory = snap?.let { appendHistory(prev.graphHistory, it) } ?: prev.graphHistory,
+                        bootSettings = readBootSettings(),
+                    )
+                }
+            } else {
+                _state.update { it.copy(loading = false, hasRoot = rooted, profile = hw) }
             }
         }
     }
@@ -115,14 +128,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 delay(1500L)
                 val hw = _state.value.profile ?: continue
                 if (_state.value.busy) continue
-                val snap = runCatching { repo.poll(hw) }.getOrNull()
-                if (snap != null) {
-                    _state.update { prev ->
-                        prev.copy(
-                            snapshot = snap,
-                            graphHistory = appendHistory(prev.graphHistory, snap),
-                        )
-                    }
+                val startGen = mutationGen.get()
+                val snap = runCatching { repo.poll(hw) }.getOrNull() ?: continue
+                if (mutationGen.get() != startGen) continue
+                _state.update { prev ->
+                    prev.copy(
+                        snapshot = snap,
+                        graphHistory = appendHistory(prev.graphHistory, snap),
+                    )
                 }
             }
         }
@@ -144,6 +157,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun applySysfs(path: String, value: String, label: String? = null, persist: Boolean = true) {
         viewModelScope.launch {
+            mutationGen.incrementAndGet()
             val ok = repo.applySysfs(path, value, persist)
             pollOnce()
             _state.update {
@@ -155,33 +169,65 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Instant optimistic UV update + single ~2 ms write-and-readback round-trip
+     * (no full poll stall, no slider snap-back).
+     */
     fun applyVoltageMargin(domainId: String, path: String, uv: Int) {
         val step = _state.value.profile?.voltage?.stepUv ?: 6250
+        val snapped = if (uv == 0) 0 else (uv / step) * step
+
+        // Immediate optimistic UI update so the slider & Live readout respond in 0 ms.
+        mutationGen.incrementAndGet()
+        _state.update { prev ->
+            val snap = prev.snapshot ?: return@update prev
+            val nextMargins = snap.voltageMarginsUv.toMutableMap().apply { put(domainId, snapped) }
+            prev.copy(snapshot = snap.copy(voltageMarginsUv = nextMargins))
+        }
+
         viewModelScope.launch {
-            val ok = repo.applyVoltageMargin(path, uv, step)
-            pollOnce()
-            val mvStr = formatMv(uv)
-            _state.update {
-                it.copy(
+            val (ok, actual) = repo.applyVoltageMarginFast(path, snapped, step)
+            _state.update { prev ->
+                val snap = prev.snapshot
+                val updatedSnap = if (snap != null && ok) {
+                    val nextMargins = snap.voltageMarginsUv.toMutableMap().apply { put(domainId, actual) }
+                    snap.copy(voltageMarginsUv = nextMargins)
+                } else {
+                    snap
+                }
+                prev.copy(
+                    snapshot = updatedSnap,
                     bootSettings = readBootSettings(),
-                    message = if (ok) "$domainId margin set to $mvStr" else "Failed to set $domainId margin",
+                    message = if (!ok) "Failed to write $domainId margin" else prev.message,
+                )
+            }
+        }
+    }
+
+    fun applyVoltagePreset(targetUv: Int, label: String) {
+        val hw = _state.value.profile ?: return
+        viewModelScope.launch {
+            mutationGen.incrementAndGet()
+            val (ok, updatedMap) = repo.applyVoltagePreset(hw, targetUv)
+            _state.update { prev ->
+                val snap = prev.snapshot
+                val nextSnap = if (snap != null) {
+                    val merged = snap.voltageMarginsUv.toMutableMap().apply { putAll(updatedMap) }
+                    snap.copy(voltageMarginsUv = merged)
+                } else {
+                    null
+                }
+                prev.copy(
+                    snapshot = nextSnap,
+                    bootSettings = readBootSettings(),
+                    message = if (ok) "Applied $label voltage preset" else "Some voltage margins failed",
                 )
             }
         }
     }
 
     fun resetAllVoltages() {
-        val hw = _state.value.profile ?: return
-        viewModelScope.launch {
-            val ok = repo.resetAllVoltageMargins(hw)
-            pollOnce()
-            _state.update {
-                it.copy(
-                    bootSettings = readBootSettings(),
-                    message = if (ok) "All voltage margins reset to 0 mV" else "Some margins failed to reset",
-                )
-            }
-        }
+        applyVoltagePreset(0, "Stock (0 mV)")
     }
 
     fun inspectFvTable(domainId: String, fvTablePath: String) {
@@ -201,8 +247,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(inspectedFvTable = null) }
     }
 
+    fun setIdroidMode(enabled: Boolean) {
+        val hw = _state.value.profile ?: return
+        _state.update { it.copy(idroidModeEnabled = enabled) }
+        viewModelScope.launch {
+            mutationGen.incrementAndGet()
+            val ok = repo.setIdroidMode(hw, enabled)
+            pollOnce()
+            _state.update {
+                it.copy(
+                    idroidModeEnabled = if (ok) enabled else !enabled,
+                    message = when {
+                        ok && enabled -> "iDroid & Virtualization Boost enabled"
+                        ok -> "iDroid & Virtualization Boost disabled"
+                        else -> "Failed to toggle iDroid Boost (check root)"
+                    },
+                )
+            }
+        }
+    }
+
     fun switchZramAlgo(algo: String) {
         viewModelScope.launch {
+            mutationGen.incrementAndGet()
             _state.update { it.copy(busy = true) }
             val ok = repo.switchZramAlgorithm(algo)
             pollOnce()
@@ -218,6 +285,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resizeZram(sizeMb: Int) {
         viewModelScope.launch {
+            mutationGen.incrementAndGet()
             _state.update { it.copy(busy = true) }
             val ok = repo.resizeZram(sizeMb)
             pollOnce()
@@ -244,6 +312,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setSelinuxEnforcing(enforcing: Boolean) {
         viewModelScope.launch {
+            mutationGen.incrementAndGet()
             val ok = repo.setSelinuxEnforcing(enforcing)
             pollOnce()
             _state.update {
@@ -261,6 +330,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun applyProfile(preset: TuningProfile) {
         val hw = _state.value.profile ?: return
         viewModelScope.launch {
+            mutationGen.incrementAndGet()
             _state.update { it.copy(busy = true) }
             repo.applyProfile(hw, preset)
             pollOnce()
@@ -313,6 +383,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun confirmImportProfile(applyNow: Boolean) {
         val preview = _state.value.importPreview ?: return
         viewModelScope.launch {
+            mutationGen.incrementAndGet()
             _state.update { it.copy(importPreview = null, busy = true) }
             val (applied, failed) = repo.importProfile(preview, applyNow)
             pollOnce()
@@ -471,16 +542,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun showToast(msg: String) {
+        _state.update { it.copy(message = msg) }
+    }
+
     private suspend fun pollOnce() {
         val hw = _state.value.profile ?: return
-        val snap = runCatching { repo.poll(hw) }.getOrNull()
-        if (snap != null) {
-            _state.update { prev ->
-                prev.copy(
-                    snapshot = snap,
-                    graphHistory = appendHistory(prev.graphHistory, snap),
-                )
-            }
+        val gen = mutationGen.get()
+        val snap = runCatching { repo.poll(hw) }.getOrNull() ?: return
+        if (mutationGen.get() != gen) return
+        _state.update { prev ->
+            prev.copy(
+                snapshot = snap,
+                graphHistory = appendHistory(prev.graphHistory, snap),
+            )
         }
     }
 

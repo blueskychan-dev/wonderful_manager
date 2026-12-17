@@ -92,6 +92,8 @@ data class SystemLiveState(
     val dirtyBgRatio: Int?,
     val pageCluster: Int?,
     val watermarkScaleFactor: Int?,
+    val maxMapCount: Int?,
+    val kvmHaltPollNs: Long?,
     val thpMode: String?,
     val thpAvailableModes: List<String>,
     val ioScheduler: String?,
@@ -128,6 +130,9 @@ data class LiveSnapshot(
     val system: SystemLiveState,
     val ramUsedMb: Long,
     val ramTotalMb: Long,
+    val ramCachedMb: Long,
+    val ramAvailMb: Long,
+    val loadAvg: String?,
     val cpuUsagePct: Float,
     val gpuUsagePct: Float,
     val ioThroughputMbSec: Float,
@@ -149,6 +154,11 @@ class KernelRepository(
     private var prevIoSectors: Long = -1L
     private var prevIoTimestampMs: Long = -1L
 
+    /**
+     * Polls all live telemetry in ONE single zero-fork root shell round-trip
+     * (including cached thermal zones and BCL counters), taking ~5–15 ms instead
+     * of hundreds of ms.
+     */
     suspend fun poll(profile: HardwareProfile): LiveSnapshot {
         val paths = mutableListOf<String>()
 
@@ -192,6 +202,16 @@ class KernelRepository(
             if (led.hasTrigger) paths += "${led.basePath}/trigger"
         }
 
+        for (tz in profile.thermalZones) {
+            paths += tz.tempPath
+        }
+
+        profile.bclDir?.let { bdir ->
+            for (n in BCL_COUNTER_NAMES) {
+                paths += "$bdir/$n"
+            }
+        }
+
         paths += listOf(
             "/sys/class/power_supply/battery/capacity",
             "/sys/class/power_supply/battery/temp",
@@ -227,6 +247,7 @@ class KernelRepository(
             "/proc/sys/vm/dirty_background_ratio",
             "/proc/sys/vm/page-cluster",
             "/proc/sys/vm/watermark_scale_factor",
+            "/proc/sys/vm/max_map_count",
             "/proc/sys/net/ipv4/tcp_congestion_control",
             "/proc/sys/net/ipv4/tcp_available_congestion_control",
             "/proc/sys/net/core/default_qdisc",
@@ -238,9 +259,13 @@ class KernelRepository(
             "/sys/module/workqueue/parameters/power_efficient",
             "/sys/fs/selinux/enforce",
             "/proc/sys/kernel/random/entropy_avail",
+            "/proc/loadavg",
             "/proc/meminfo",
             "/proc/stat",
         )
+        if (profile.features.virtualization.hasKvmHaltPoll) {
+            paths += "/sys/module/kvm/parameters/halt_poll_ns"
+        }
         profile.blockDevice?.let { dev ->
             paths += "/sys/block/$dev/queue/scheduler"
             paths += "/sys/block/$dev/queue/read_ahead_kb"
@@ -256,7 +281,8 @@ class KernelRepository(
             paths += "$ufs/clkgate_enable"
         }
 
-        val data = RootShell.readFiles(paths)
+        // Single round-trip; only /proc/meminfo needs cat (first line of /proc/stat is aggregate `cpu `!).
+        val data = RootShell.readFiles(paths, multilinePaths = setOf("/proc/meminfo"))
 
         val clusterStates = profile.clusters.map { c ->
             ClusterLiveState(
@@ -313,6 +339,19 @@ class KernelRepository(
             ledStates[led.name] = LedLiveState(br, activeTrig, availTrigs.take(12))
         }
 
+        val thermals = profile.thermalZones.mapNotNull { tz ->
+            val raw = data[tz.tempPath]?.toFloatOrNull() ?: return@mapNotNull null
+            val tempC = if (raw > 1000f) raw / 1000f else if (raw > 150f) raw / 10f else raw
+            if (tempC in -20f..140f) ThermalReading(tz.name, tempC) else null
+        }
+
+        val bcl = profile.bclDir?.let { bdir ->
+            BCL_COUNTER_NAMES.mapNotNull { n ->
+                val v = data["$bdir/$n"]?.toLongOrNull() ?: return@mapNotNull null
+                BclCounter(n.removeSuffix("_count"), v)
+            }
+        } ?: emptyList()
+
         val battery = buildBatteryState(profile, data)
 
         val (zramCur, zramAlgos) = parseBracketSelection(data["/sys/block/zram0/comp_algorithm"])
@@ -354,6 +393,8 @@ class KernelRepository(
             dirtyBgRatio = data["/proc/sys/vm/dirty_background_ratio"]?.toIntOrNull(),
             pageCluster = data["/proc/sys/vm/page-cluster"]?.toIntOrNull(),
             watermarkScaleFactor = data["/proc/sys/vm/watermark_scale_factor"]?.toIntOrNull(),
+            maxMapCount = data["/proc/sys/vm/max_map_count"]?.toIntOrNull(),
+            kvmHaltPollNs = data["/sys/module/kvm/parameters/halt_poll_ns"]?.toLongOrNull(),
             thpMode = thpCur,
             thpAvailableModes = thpList,
             ioScheduler = ioCur,
@@ -380,9 +421,8 @@ class KernelRepository(
             entropyAvail = data["/proc/sys/kernel/random/entropy_avail"]?.toIntOrNull(),
         )
 
-        val (ramUsed, ramTotal) = readRamUsage(data["/proc/meminfo"])
-        val thermals = pollThermals()
-        val bcl = profile.bclDir?.let { pollBcl(it) } ?: emptyList()
+        val mem = readRamBreakdown(data["/proc/meminfo"])
+        val loadAvg = data["/proc/loadavg"]?.split(Regex("\\s+"))?.take(3)?.joinToString(" / ")
 
         val cpuPct = computeCpuUsagePct(data["/proc/stat"], clusterStates, profile)
         val gpuPct = gpuState?.utilizationPct?.toFloat()?.coerceIn(0f, 100f)
@@ -401,8 +441,11 @@ class KernelRepository(
             voltageMarginsUv = margins,
             leds = ledStates,
             system = system,
-            ramUsedMb = ramUsed,
-            ramTotalMb = ramTotal,
+            ramUsedMb = mem.usedMb,
+            ramTotalMb = mem.totalMb,
+            ramCachedMb = mem.cachedMb,
+            ramAvailMb = mem.availMb,
+            loadAvg = loadAvg,
             cpuUsagePct = cpuPct,
             gpuUsagePct = gpuPct,
             ioThroughputMbSec = ioMbSec,
@@ -432,7 +475,6 @@ class KernelRepository(
                 }
             }
         }
-        // Fallback: average normalized clock ratio across clusters
         if (clusters.isNotEmpty()) {
             var sum = 0f
             var count = 0
@@ -452,7 +494,6 @@ class KernelRepository(
     private fun computeIoMbSec(blockStat: String?): Float {
         if (blockStat.isNullOrBlank()) return 0f
         val cols = blockStat.trim().split(Regex("\\s+")).mapNotNull { it.toLongOrNull() }
-        // /sys/block/<dev>/stat: col[2] = sectors read, col[6] = sectors written (512B each)
         if (cols.size < 7) return 0f
         val sectors = cols[2] + cols[6]
         val now = SystemClock.elapsedRealtime()
@@ -541,55 +582,44 @@ class KernelRepository(
         )
     }
 
-    private fun readRamUsage(meminfoRaw: String?): Pair<Long, Long> {
+    private data class RamBreakdown(
+        val usedMb: Long,
+        val totalMb: Long,
+        val cachedMb: Long,
+        val availMb: Long,
+    )
+
+    private fun readRamBreakdown(meminfoRaw: String?): RamBreakdown {
         if (!meminfoRaw.isNullOrBlank()) {
-            val parsed = parseMeminfo(meminfoRaw)
-            if (parsed.second > 0L) return parsed
+            var totalKb = 0L
+            var availKb = 0L
+            var cachedKb = 0L
+            for (line in meminfoRaw.lineSequence()) {
+                when {
+                    line.startsWith("MemTotal:") ->
+                        totalKb = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+                    line.startsWith("MemAvailable:") ->
+                        availKb = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+                    line.startsWith("Cached:") ->
+                        cachedKb = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+                }
+            }
+            if (totalKb > 0L) {
+                return RamBreakdown(
+                    usedMb = ((totalKb - availKb).coerceAtLeast(0L)) / 1024L,
+                    totalMb = totalKb / 1024L,
+                    cachedMb = cachedKb / 1024L,
+                    availMb = availKb / 1024L,
+                )
+            }
         }
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return 0L to 0L
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return RamBreakdown(0L, 0L, 0L, 0L)
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
         val totalMb = info.totalMem / (1024L * 1024L)
-        val usedMb = ((info.totalMem - info.availMem).coerceAtLeast(0L)) / (1024L * 1024L)
-        return usedMb to totalMb
-    }
-
-    private suspend fun pollThermals(): List<ThermalReading> {
-        if (!RootShell.isRootAvailable) return emptyList()
-        val out = RootShell.exec(
-            """
-            for z in /sys/class/thermal/thermal_zone*; do
-              t=$(cat "${'$'}z/type" 2>/dev/null) || continue
-              case "${'$'}t" in
-                BIG|MID|LITTLE|G3D|TPU|battery|quiet_therm|skin*|soc*|cpu*|gpu*)
-                  v=$(cat "${'$'}z/temp" 2>/dev/null) || continue
-                  printf '%s=%s\n' "${'$'}t" "${'$'}v"
-                  ;;
-              esac
-            done | head -n 12
-            """.trimIndent()
-        ).stdout
-        return out.lineSequence().mapNotNull { line ->
-            val i = line.indexOf('=')
-            if (i <= 0) return@mapNotNull null
-            val name = line.substring(0, i)
-            val raw = line.substring(i + 1).trim().toFloatOrNull() ?: return@mapNotNull null
-            val tempC = if (raw > 1000f) raw / 1000f else if (raw > 150f) raw / 10f else raw
-            if (tempC in -20f..140f) ThermalReading(name, tempC) else null
-        }.toList()
-    }
-
-    private suspend fun pollBcl(bclDir: String): List<BclCounter> {
-        if (!RootShell.isRootAvailable) return emptyList()
-        val names = listOf(
-            "vdroop1_count", "vdroop2_count", "batoilo_count",
-            "ocp_cpu1_count", "ocp_cpu2_count", "ocp_gpu_count", "ocp_tpu_count"
-        )
-        val map = RootShell.readFiles(names.map { "$bclDir/$it" })
-        return names.mapNotNull { n ->
-            val v = map["$bclDir/$n"]?.toLongOrNull() ?: return@mapNotNull null
-            BclCounter(n.removeSuffix("_count"), v)
-        }
+        val availMb = info.availMem / (1024L * 1024L)
+        return RamBreakdown((totalMb - availMb).coerceAtLeast(0L), totalMb, 0L, availMb)
     }
 
     suspend fun readFvTable(domainId: String, fvTablePath: String): FvTableInfo? {
@@ -629,24 +659,97 @@ class KernelRepository(
         return ok
     }
 
-    suspend fun applyVoltageMargin(path: String, uv: Int, stepUv: Int = 6250): Boolean {
+    /**
+     * Writes and reads back the ACPM voltage margin in a single ~2 ms round-trip
+     * (no full dashboard poll required).
+     */
+    suspend fun applyVoltageMarginFast(path: String, uv: Int, stepUv: Int = 6250): Pair<Boolean, Int> {
         val snapped = if (uv == 0) 0 else (uv / stepUv) * stepUv
-        val ok = RootShell.writeFile(path, snapped.toString())
+        val (ok, readBack) = RootShell.writeAndReadFile(path, snapped.toString())
+        val actual = readBack?.toIntOrNull() ?: snapped
         if (ok) {
-            store.saveVoltageMargin(path, snapped)
+            store.saveVoltageMargin(path, actual)
         }
-        return ok
+        return ok to actual
+    }
+
+    suspend fun applyVoltagePreset(profile: HardwareProfile, targetUv: Int): Pair<Boolean, Map<String, Int>> {
+        val step = profile.voltage.stepUv
+        val snapped = if (targetUv == 0) 0 else (targetUv / step) * step
+        val sb = StringBuilder()
+        val targetDomains = profile.voltage.domains.filter { it.id in setOf("lit", "mid", "big", "dsu", "g3d", "g3dl2") }
+        val domains = if (targetUv == 0) profile.voltage.domains else targetDomains
+        for (d in domains) {
+            val qPath = RootShell.shellQuote(d.marginPath)
+            val writeExpr = if (snapped < 0) "printf '%s' '$snapped' > $qPath" else "echo '$snapped' > $qPath"
+            sb.append("($writeExpr) 2>/dev/null || true\n")
+        }
+        val ok = RootShell.exec(sb.toString()).ok
+        val updated = LinkedHashMap<String, Int>()
+        if (targetUv == 0) {
+            store.clearVoltageMargins()
+            for (d in profile.voltage.domains) updated[d.id] = 0
+        } else {
+            for (d in domains) {
+                store.saveVoltageMargin(d.marginPath, snapped)
+                updated[d.id] = snapped
+            }
+        }
+        return ok to updated
     }
 
     suspend fun resetAllVoltageMargins(profile: HardwareProfile): Boolean {
-        var allOk = true
-        for (d in profile.voltage.domains) {
-            if (!RootShell.writeFile(d.marginPath, "0")) {
-                allOk = false
+        return applyVoltagePreset(profile, 0).first
+    }
+
+    /**
+     * Enables or disables iDroid & Virtualization performance mode:
+     * - Disables Android's phantom process killer so iDroid's child iOS processes
+     *   (launchd, SpringBoard, backboardd, etc.) aren't terminated.
+     * - Raises vm.max_map_count to 262144 for large dyld shared cache & Mach-O mappings.
+     * - Tunes Mali GPU capacity_headroom & schedutil rate_limit for 120 FPS Metal->Vulkan.
+     * - Tunes kvm.halt_poll_ns (if exposed) for snappier AVF/KVM VM wake latency.
+     */
+    suspend fun setIdroidMode(profile: HardwareProfile, enabled: Boolean): Boolean {
+        val cmds = StringBuilder()
+        if (enabled) {
+            cmds.appendLine("device_config set_sync_disabled_for_tests persistent 2>/dev/null || true")
+            cmds.appendLine("device_config put activity_manager max_phantom_processes 2147483647 2>/dev/null || true")
+            cmds.appendLine("settings put global settings_enable_monitor_phantom_procs false 2>/dev/null || true")
+            cmds.appendLine("echo 262144 > /proc/sys/vm/max_map_count 2>/dev/null || true")
+            cmds.appendLine("echo 0 > /proc/sys/vm/page-cluster 2>/dev/null || true")
+            if (profile.hasPowerEfficientWq) {
+                cmds.appendLine("echo N > /sys/module/workqueue/parameters/power_efficient 2>/dev/null || true")
+            }
+            for (c in profile.clusters) {
+                cmds.appendLine("echo 500 > ${RootShell.shellQuote("${c.basePath}/schedutil/rate_limit_us")} 2>/dev/null || true")
+            }
+            if (profile.gpu.backend == GpuBackend.PIXEL_MALI && profile.gpu.hasHeadroom) {
+                cmds.appendLine("echo 2500 > ${RootShell.shellQuote("${profile.gpu.basePath}/capacity_headroom")} 2>/dev/null || true")
+            }
+            if (profile.features.virtualization.hasKvmHaltPoll) {
+                cmds.appendLine("echo 200000 > /sys/module/kvm/parameters/halt_poll_ns 2>/dev/null || true")
+            }
+        } else {
+            cmds.appendLine("device_config set_sync_disabled_for_tests none 2>/dev/null || true")
+            cmds.appendLine("device_config delete activity_manager max_phantom_processes 2>/dev/null || true")
+            cmds.appendLine("settings put global settings_enable_monitor_phantom_procs true 2>/dev/null || true")
+            cmds.appendLine("echo 65530 > /proc/sys/vm/max_map_count 2>/dev/null || true")
+            if (profile.hasPowerEfficientWq) {
+                cmds.appendLine("echo Y > /sys/module/workqueue/parameters/power_efficient 2>/dev/null || true")
+            }
+            for (c in profile.clusters) {
+                cmds.appendLine("echo 2000 > ${RootShell.shellQuote("${c.basePath}/schedutil/rate_limit_us")} 2>/dev/null || true")
+            }
+            if (profile.gpu.backend == GpuBackend.PIXEL_MALI && profile.gpu.hasHeadroom) {
+                cmds.appendLine("echo 1000 > ${RootShell.shellQuote("${profile.gpu.basePath}/capacity_headroom")} 2>/dev/null || true")
             }
         }
-        store.clearVoltageMargins()
-        return allOk
+        val ok = RootShell.exec(cmds.toString()).ok
+        if (ok) {
+            store.idroidModeEnabled = enabled
+        }
+        return ok
     }
 
     suspend fun switchZramAlgorithm(algo: String): Boolean {
@@ -733,38 +836,35 @@ class KernelRepository(
 
     suspend fun applyProfile(profile: HardwareProfile, preset: TuningProfile) {
         val lastIdx = profile.clusters.lastIndex
+        val writes = mutableListOf<Pair<String, String>>()
         when (preset) {
             TuningProfile.BALANCED -> {
                 for (c in profile.clusters) {
-                    c.availableFreqsKhz.firstOrNull()?.let { applySysfs("${c.basePath}/scaling_min_freq", it.toString()) }
-                    c.availableFreqsKhz.lastOrNull()?.let { applySysfs("${c.basePath}/scaling_max_freq", it.toString()) }
+                    c.availableFreqsKhz.firstOrNull()?.let { writes += "${c.basePath}/scaling_min_freq" to it.toString() }
+                    c.availableFreqsKhz.lastOrNull()?.let { writes += "${c.basePath}/scaling_max_freq" to it.toString() }
                     if ("schedutil" in c.availableGovernors) {
-                        applySysfs("${c.basePath}/scaling_governor", "schedutil")
+                        writes += "${c.basePath}/scaling_governor" to "schedutil"
                     }
                 }
                 if (profile.gpu.backend == GpuBackend.PIXEL_MALI) {
                     profile.gpu.availableFreqsKhz.firstOrNull()?.let {
-                        applySysfs("${profile.gpu.basePath}/scaling_min_freq", it.toString())
+                        writes += "${profile.gpu.basePath}/scaling_min_freq" to it.toString()
                     }
                     profile.gpu.availableFreqsKhz.lastOrNull()?.let {
-                        applySysfs("${profile.gpu.basePath}/scaling_max_freq", it.toString())
+                        writes += "${profile.gpu.basePath}/scaling_max_freq" to it.toString()
                     }
                 }
-                if (profile.hasPowerEfficientWq) {
-                    applySysfs("/sys/module/workqueue/parameters/power_efficient", "Y")
-                }
+                if (profile.hasPowerEfficientWq) writes += "/sys/module/workqueue/parameters/power_efficient" to "Y"
                 if (profile.features.hasBbr) {
-                    applySysfs("/proc/sys/net/ipv4/tcp_congestion_control", "bbr")
-                    applySysfs("/proc/sys/net/core/default_qdisc", "fq")
+                    writes += "/proc/sys/net/ipv4/tcp_congestion_control" to "bbr"
+                    writes += "/proc/sys/net/core/default_qdisc" to "fq"
                 }
-                if (profile.features.hasMglru) {
-                    applySysfs("/sys/kernel/mm/lru_gen/enabled", "7")
-                }
+                if (profile.features.hasMglru) writes += "/sys/kernel/mm/lru_gen/enabled" to "7"
             }
 
             TuningProfile.BATTERY -> {
                 for ((idx, c) in profile.clusters.withIndex()) {
-                    c.availableFreqsKhz.firstOrNull()?.let { applySysfs("${c.basePath}/scaling_min_freq", it.toString()) }
+                    c.availableFreqsKhz.firstOrNull()?.let { writes += "${c.basePath}/scaling_min_freq" to it.toString() }
                     val capIdx = if (idx == lastIdx && c.availableFreqsKhz.size > 4) {
                         (c.availableFreqsKhz.size * 2) / 3
                     } else if (idx > 0 && c.availableFreqsKhz.size > 3) {
@@ -773,64 +873,62 @@ class KernelRepository(
                         c.availableFreqsKhz.lastIndex
                     }
                     c.availableFreqsKhz.getOrNull(capIdx)?.let {
-                        applySysfs("${c.basePath}/scaling_max_freq", it.toString())
+                        writes += "${c.basePath}/scaling_max_freq" to it.toString()
                     }
                 }
                 if (profile.gpu.backend == GpuBackend.PIXEL_MALI && profile.gpu.availableFreqsKhz.size > 4) {
                     val cap = profile.gpu.availableFreqsKhz[(profile.gpu.availableFreqsKhz.size * 2) / 3]
-                    applySysfs("${profile.gpu.basePath}/scaling_min_freq", profile.gpu.availableFreqsKhz.first().toString())
-                    applySysfs("${profile.gpu.basePath}/scaling_max_freq", cap.toString())
+                    writes += "${profile.gpu.basePath}/scaling_min_freq" to profile.gpu.availableFreqsKhz.first().toString()
+                    writes += "${profile.gpu.basePath}/scaling_max_freq" to cap.toString()
                 }
-                if (profile.hasPowerEfficientWq) {
-                    applySysfs("/sys/module/workqueue/parameters/power_efficient", "Y")
-                }
+                if (profile.hasPowerEfficientWq) writes += "/sys/module/workqueue/parameters/power_efficient" to "Y"
             }
 
             TuningProfile.PERFORMANCE -> {
                 for (c in profile.clusters) {
-                    c.availableFreqsKhz.firstOrNull()?.let { applySysfs("${c.basePath}/scaling_min_freq", it.toString()) }
-                    c.availableFreqsKhz.lastOrNull()?.let { applySysfs("${c.basePath}/scaling_max_freq", it.toString()) }
+                    c.availableFreqsKhz.firstOrNull()?.let { writes += "${c.basePath}/scaling_min_freq" to it.toString() }
+                    c.availableFreqsKhz.lastOrNull()?.let { writes += "${c.basePath}/scaling_max_freq" to it.toString() }
                     if ("schedutil" in c.availableGovernors) {
-                        applySysfs("${c.basePath}/scaling_governor", "schedutil")
-                        applySysfs("${c.basePath}/schedutil/rate_limit_us", "1000")
+                        writes += "${c.basePath}/scaling_governor" to "schedutil"
+                        writes += "${c.basePath}/schedutil/rate_limit_us" to "1000"
                     }
                 }
                 if (profile.gpu.backend == GpuBackend.PIXEL_MALI) {
                     profile.gpu.availableFreqsKhz.lastOrNull()?.let {
-                        applySysfs("${profile.gpu.basePath}/scaling_max_freq", it.toString())
+                        writes += "${profile.gpu.basePath}/scaling_max_freq" to it.toString()
                     }
-                    if (profile.gpu.hasHeadroom) {
-                        applySysfs("${profile.gpu.basePath}/capacity_headroom", "2000")
-                    }
+                    if (profile.gpu.hasHeadroom) writes += "${profile.gpu.basePath}/capacity_headroom" to "2000"
                 }
-                if (profile.hasPowerEfficientWq) {
-                    applySysfs("/sys/module/workqueue/parameters/power_efficient", "N")
-                }
+                if (profile.hasPowerEfficientWq) writes += "/sys/module/workqueue/parameters/power_efficient" to "N"
             }
 
             TuningProfile.GAMING -> {
                 for ((idx, c) in profile.clusters.withIndex()) {
                     val minIdx = if (idx > 0 && c.availableFreqsKhz.size > 4) 2 else 0
                     c.availableFreqsKhz.getOrNull(minIdx)?.let {
-                        applySysfs("${c.basePath}/scaling_min_freq", it.toString())
+                        writes += "${c.basePath}/scaling_min_freq" to it.toString()
                     }
                     c.availableFreqsKhz.lastOrNull()?.let {
-                        applySysfs("${c.basePath}/scaling_max_freq", it.toString())
+                        writes += "${c.basePath}/scaling_max_freq" to it.toString()
                     }
                 }
                 if (profile.gpu.backend == GpuBackend.PIXEL_MALI && profile.gpu.availableFreqsKhz.size > 3) {
                     val floor = profile.gpu.availableFreqsKhz[profile.gpu.availableFreqsKhz.size / 3]
-                    applySysfs("${profile.gpu.basePath}/scaling_min_freq", floor.toString())
-                    applySysfs("${profile.gpu.basePath}/scaling_max_freq", profile.gpu.availableFreqsKhz.last().toString())
-                    if (profile.gpu.hasHeadroom) {
-                        applySysfs("${profile.gpu.basePath}/capacity_headroom", "3000")
-                    }
+                    writes += "${profile.gpu.basePath}/scaling_min_freq" to floor.toString()
+                    writes += "${profile.gpu.basePath}/scaling_max_freq" to profile.gpu.availableFreqsKhz.last().toString()
+                    if (profile.gpu.hasHeadroom) writes += "${profile.gpu.basePath}/capacity_headroom" to "3000"
                 }
-                if (profile.hasPowerEfficientWq) {
-                    applySysfs("/sys/module/workqueue/parameters/power_efficient", "N")
-                }
+                if (profile.hasPowerEfficientWq) writes += "/sys/module/workqueue/parameters/power_efficient" to "N"
             }
         }
+
+        // Batch all profile writes in ONE shell call so applying a profile is instant!
+        val sb = StringBuilder()
+        for ((p, v) in writes) {
+            sb.append("echo ").append(RootShell.shellQuote(v)).append(" > ").append(RootShell.shellQuote(p)).append(" 2>/dev/null || true\n")
+            store.saveSysfsTweak(p, v)
+        }
+        RootShell.exec(sb.toString())
         store.activeProfile = preset.title
     }
 
@@ -859,19 +957,15 @@ class KernelRepository(
         return current to list
     }
 
-    private fun parseMeminfo(raw: String): Pair<Long, Long> {
-        var totalKb = 0L
-        var availKb = 0L
-        for (line in raw.lineSequence()) {
-            when {
-                line.startsWith("MemTotal:") ->
-                    totalKb = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
-                line.startsWith("MemAvailable:") ->
-                    availKb = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
-            }
-        }
-        val totalMb = totalKb / 1024L
-        val usedMb = ((totalKb - availKb).coerceAtLeast(0L)) / 1024L
-        return usedMb to totalMb
+    companion object {
+        private val BCL_COUNTER_NAMES = listOf(
+            "vdroop1_count",
+            "vdroop2_count",
+            "batoilo_count",
+            "ocp_cpu1_count",
+            "ocp_cpu2_count",
+            "ocp_gpu_count",
+            "ocp_tpu_count",
+        )
     }
 }

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,7 +21,6 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Build
-import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -32,16 +30,12 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.ViewInAr
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -55,16 +49,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -81,7 +69,8 @@ import org.wonderful.kernelmanager.ui.components.StatusPill
 import org.wonderful.kernelmanager.ui.components.TonalCard
 import org.wonderful.kernelmanager.ui.components.UsageSparklineCard
 import org.wonderful.kernelmanager.ui.components.formatKhz
-import org.wonderful.kernelmanager.ui.components.formatUptime
+import org.wonderful.kernelmanager.ui.components.rootMethodPainter
+import kotlin.math.abs
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -89,6 +78,7 @@ fun OverviewScreen(
     state: MainUiState,
     onApplyProfile: (TuningProfile) -> Unit,
     onToggleGraphs: (Boolean) -> Unit,
+    onOpenDeviceInfo: () -> Unit,
     onRequestExportProfile: () -> Unit,
     onRequestImportProfile: () -> Unit,
     onRequestFlashKernel: () -> Unit,
@@ -98,14 +88,13 @@ fun OverviewScreen(
     val features = hw.features
     val build = features.build
     val dev = hw.deviceInfo
-    var showCmdline by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Hero Status Card (KernelSU-Next style with Wonderful App Icon)
+        // Hero Status Card
         item {
             val heroBg = when {
                 state.hasRoot && build.isWonderfulKernel -> MaterialTheme.colorScheme.primaryContainer
@@ -120,7 +109,7 @@ fun OverviewScreen(
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(26.dp),
                 colors = CardDefaults.cardColors(containerColor = heroBg),
                 elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
             ) {
@@ -129,7 +118,6 @@ fun OverviewScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
@@ -146,11 +134,14 @@ fun OverviewScreen(
                                     .clip(RoundedCornerShape(12.dp)),
                             )
                         }
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
                             Text(
                                 text = when {
-                                    state.hasRoot && build.isWonderfulKernel -> "Working • Wonderful Kernel"
-                                    state.hasRoot -> "Root Active • Custom/Stock Kernel"
+                                    state.hasRoot && build.isWonderfulKernel -> "Wonderful Kernel Active"
+                                    state.hasRoot -> "Root Active • Standard Kernel"
                                     else -> "Read-Only • No Root"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
@@ -158,110 +149,135 @@ fun OverviewScreen(
                                 color = heroFg,
                             )
                             Text(
-                                text = "${hw.deviceModel} (${hw.deviceCodename}) • ${hw.socFamily.displayName}",
+                                text = "${hw.deviceModel} (${hw.deviceCodename}) • ${dev.socName}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = heroFg.copy(alpha = 0.85f),
+                                color = heroFg.copy(alpha = 0.88f),
                             )
                             Text(
-                                text = features.kernelRelease,
-                                style = MaterialTheme.typography.labelMedium,
+                                text = build.release,
+                                style = MaterialTheme.typography.labelSmall,
                                 fontFamily = FontFamily.Monospace,
-                                color = heroFg.copy(alpha = 0.9f),
+                                color = heroFg.copy(alpha = 0.78f),
                             )
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
+                    // Quick Action Strip
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        FilledTonalButton(
+                            onClick = onOpenDeviceInfo,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Device Specs", style = MaterialTheme.typography.labelMedium)
+                        }
                         FilledTonalButton(
                             onClick = onRequestFlashKernel,
                             enabled = state.hasRoot && !state.busy,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
-                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Flash Kernel")
+                            Text("Flash Kernel", style = MaterialTheme.typography.labelMedium)
                         }
                         OutlinedButton(
                             onClick = onRequestExportProfile,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
                             Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Export")
+                            Text("Export", style = MaterialTheme.typography.labelMedium)
                         }
                         OutlinedButton(
                             onClick = onRequestImportProfile,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Import")
+                            Text("Import", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
             }
         }
 
-        // Alerts for Non-Root or Non-Wonderful Kernel
+        // Alerts when unrooted or non-Wonderful kernel
         if (!state.hasRoot) {
             item {
                 AlertBannerCard(
                     icon = Icons.Rounded.GppBad,
                     title = "Root Access Not Granted",
-                    message = "Wonderful Manager is running in non-root read-only mode. Device, battery, and memory telemetry remain available; grant root in KernelSU-Next or Magisk to unlock kernel tuning and flashing.",
+                    message = "Running in read-only mode. Device, battery, display, sensor, and memory telemetry remain available; grant root in KernelSU-Next or Magisk to unlock kernel tuning and flashing.",
                     isError = true,
                 )
             }
         }
-
         if (!build.isWonderfulKernel) {
             item {
                 AlertBannerCard(
                     icon = Icons.Rounded.WarningAmber,
                     title = "Not Running Wonderful Kernel",
-                    message = "Detected kernel '${features.kernelRelease}'. Standard Linux/Android tweaks still work with root, while Wonderful-specific controls (Tensor ACPM voltage margins, ECT/SRAM FV tables, PPS bypass & watt limits) require Wonderful Kernel.",
+                    message = "Detected '${build.release}'. Standard Linux/Android tweaks still work with root, while Tensor ACPM voltage margins, ECT/SRAM FV tables, and PPS charging wattage limits require Wonderful Kernel.",
                     isError = false,
                 )
             }
         }
 
-        // Kernel Stack & Feature Badges with distinct icons
+        // Root & Kernel Stack Badges (using authentic KSU-Next, Magisk, APatch, SUSFS icons!)
         item {
             SectionHeader(
                 title = "Root & Kernel Stack",
-                icon = Icons.Rounded.VerifiedUser,
+                icon = Icons.Rounded.Security,
                 tip = SettingTips.kernelFeatures,
             )
         }
         item {
+            val rootPainter = rootMethodPainter(features.rootMethod)
+            val rootLabel = buildString {
+                append(features.rootMethod.displayName)
+                features.rootVersion?.take(14)?.let { append(" $it") }
+            }
+            val susLabel = if (features.hasSusfs) {
+                "SUSFS ${features.susfsVersion.orEmpty()}".trim()
+            } else {
+                "SUSFS"
+            }
+            val nmLabel = if (features.hasNoMount) {
+                "NoMount ${features.noMountVersion.orEmpty()}".trim()
+            } else {
+                "NoMount"
+            }
+
             TonalCard {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val rootLabel = buildString {
-                        append(features.rootMethod.displayName)
-                        features.rootVersion?.takeIf { it.isNotBlank() }?.let { v ->
-                            append(" ")
-                            append(v.take(18))
-                        }
-                    }
                     StatusPill(
                         label = rootLabel,
-                        active = state.hasRoot,
-                        icon = rootMethodIcon(features.rootMethod),
+                        active = features.rootMethod != RootMethod.NONE,
+                        painter = rootPainter,
+                        icon = if (rootPainter == null) {
+                            if (features.rootMethod == RootMethod.NONE) Icons.Rounded.GppBad else Icons.Rounded.AdminPanelSettings
+                        } else {
+                            null
+                        },
                     )
                     StatusPill(
-                        label = features.susfsVersion?.let { "SUSFS $it" } ?: "SUSFS",
+                        label = susLabel,
                         active = features.hasSusfs,
-                        icon = Icons.Rounded.VisibilityOff,
+                        painter = painterResource(id = R.drawable.ic_susfs),
                     )
                     StatusPill(
-                        label = features.noMountVersion?.let { "NoMount $it" } ?: "NoMount",
+                        label = nmLabel,
                         active = features.hasNoMount,
                         icon = Icons.Rounded.LayersClear,
                     )
@@ -278,7 +294,7 @@ fun OverviewScreen(
                     StatusPill(
                         label = if (build.hasTcpPlb) "BBRv3 + PLB" else "BBRv3",
                         active = features.hasBbr,
-                        icon = Icons.Rounded.Speed,
+                        icon = Icons.Rounded.NetworkCheck,
                     )
                     StatusPill(
                         label = "CASS",
@@ -288,18 +304,18 @@ fun OverviewScreen(
                     StatusPill(
                         label = "GCC LTO",
                         active = build.hasGccLto,
-                        icon = Icons.Rounded.AutoAwesome,
+                        icon = Icons.Rounded.Build,
                     )
                     StatusPill(
-                        label = "ZRAM WB",
-                        active = features.hasZramWriteback,
-                        icon = Icons.Rounded.Storage,
+                        label = if (features.virtualization.hasKvmDevice) "KVM" else "KVM Off",
+                        active = features.virtualization.hasKvmDevice,
+                        painter = painterResource(id = R.drawable.ic_linux),
                     )
                 }
             }
         }
 
-        // Profiles Card
+        // Tuning Profiles
         item {
             SectionHeader(
                 title = "Tuning Profiles",
@@ -311,7 +327,7 @@ fun OverviewScreen(
             TonalCard {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     for (preset in TuningProfile.entries) {
                         FilterChip(
@@ -319,13 +335,18 @@ fun OverviewScreen(
                             enabled = state.hasRoot && !state.busy,
                             onClick = { onApplyProfile(preset) },
                             label = { Text(preset.title) },
+                            leadingIcon = if (state.bootSettings.activeProfile == preset.title) {
+                                { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else {
+                                null
+                            },
                         )
                     }
                 }
-                val active = TuningProfile.entries.find { it.title == state.bootSettings.activeProfile }
-                if (active != null) {
+                val activePreset = TuningProfile.entries.find { it.title == state.bootSettings.activeProfile }
+                if (activePreset != null) {
                     Text(
-                        text = active.subtitle,
+                        text = activePreset.subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -333,12 +354,12 @@ fun OverviewScreen(
             }
         }
 
-        // Live Usage Graphs (CPU / GPU / Storage I/O) with toggle option
+        // Live Usage Graphs (toggled)
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp),
+                    .padding(top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -415,44 +436,42 @@ fun OverviewScreen(
                                 Text(
                                     text = "${formatKhz(live.curKhz)} / ${formatKhz(live.maxKhz)}",
                                     style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                             }
                             LinearProgressIndicator(
                                 progress = { ratio },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(3.dp)),
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
 
-                    snap.gpu?.let { g ->
-                        val ceiling = hw.gpu.availableFreqsKhz.lastOrNull()?.coerceAtLeast(1L) ?: 1L
-                        val ratio = (g.curKhz.toFloat() / ceiling.toFloat()).coerceIn(0f, 1f)
+                    snap.gpu?.let { gpu ->
+                        val ceil = hw.gpu.availableFreqsKhz.lastOrNull()?.coerceAtLeast(1L) ?: 1L
+                        val ratio = (gpu.curKhz.toFloat() / ceil.toFloat()).coerceIn(0f, 1f)
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "GPU" + (g.utilizationPct?.let { " ($it%)" } ?: ""),
+                                    text = "Mali GPU" + (gpu.utilizationPct?.let { " ($it%)" } ?: ""),
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                 )
                                 Text(
-                                    text = "${formatKhz(g.curKhz)} / ${formatKhz(g.maxKhz)}",
+                                    text = "${formatKhz(gpu.curKhz)} / ${formatKhz(gpu.maxKhz)}",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.tertiary,
                                 )
                             }
                             LinearProgressIndicator(
                                 progress = { ratio },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(3.dp)),
+                                modifier = Modifier.fillMaxWidth(),
+                                color = MaterialTheme.colorScheme.tertiary,
                             )
                         }
                     }
@@ -460,141 +479,56 @@ fun OverviewScreen(
             }
         }
 
-        // System Snapshot (Works both Root & Non-Root!)
+        // Compact Live System Snapshot
         if (snap != null) {
             item {
-                SectionHeader(title = "System Snapshot", icon = Icons.Rounded.DeveloperBoard)
+                SectionHeader(title = "Live Snapshot", icon = Icons.Rounded.Memory)
             }
             item {
                 TonalCard {
+                    val wattsStr = if (abs(snap.battery.powerWatts) >= 0.05f) {
+                        String.format(" • %+.1f W", snap.battery.powerWatts)
+                    } else {
+                        ""
+                    }
                     InfoKeyValueRow(
                         label = "Battery",
-                        value = "${snap.battery.capacityPct}% • ${String.format("%.1f°C", snap.battery.tempC)} • ${String.format("%.1fW", kotlin.math.abs(snap.battery.powerWatts))} (${snap.battery.status})",
+                        value = "${snap.battery.capacityPct}% • ${String.format("%.1f°C", snap.battery.tempC)}$wattsStr",
                         icon = Icons.Rounded.BatteryChargingFull,
+                        monospace = true,
                     )
+                    val ramTotal = snap.ramTotalMb.takeIf { it > 0L } ?: dev.ramTotalMb
                     InfoKeyValueRow(
                         label = "Memory",
-                        value = "${snap.ramUsedMb} / ${snap.ramTotalMb} MB",
+                        value = "${snap.ramUsedMb} / $ramTotal MB",
                         icon = Icons.Rounded.Memory,
+                        monospace = true,
                     )
                     InfoKeyValueRow(
                         label = "ZRAM",
-                        value = if (snap.system.zramTotalMb > 0) {
+                        value = if (snap.system.zramTotalMb > 0L) {
                             "${snap.system.zramUsedMb} / ${snap.system.zramTotalMb} MB (${snap.system.zramAlgo})"
                         } else {
                             "Unavailable / Off"
                         },
                         icon = Icons.Rounded.Storage,
+                        monospace = true,
                     )
                     InfoKeyValueRow(
                         label = "Network",
                         value = "${snap.system.tcpCongestion ?: "--"} / ${snap.system.defaultQdisc ?: "--"}",
                         icon = Icons.Rounded.NetworkCheck,
+                        monospace = true,
                     )
-                    InfoKeyValueRow(
-                        label = "Storage I/O",
-                        value = "${snap.system.ioScheduler ?: "--"} • ${snap.system.readAheadKb ?: 0} KB",
-                        icon = Icons.Rounded.Storage,
-                    )
-                }
-            }
-        }
-
-        // Wonderful Kernel Build Details
-        item {
-            SectionHeader(title = "Kernel Build Details", icon = Icons.Rounded.Build)
-        }
-        item {
-            TonalCard {
-                InfoKeyValueRow("Release", build.release, monospace = true)
-                InfoKeyValueRow("Architecture", build.arch, monospace = true)
-                build.compiler?.let { InfoKeyValueRow("Toolchain", it) }
-                build.buildDate?.let { InfoKeyValueRow("Built", it) }
-                InfoKeyValueRow(
-                    "Build Profile",
-                    listOfNotNull(
-                        if (build.isWonderfulKernel) "Wonderful" else "Third-Party/Stock",
-                        if (build.hasGccLto) "GCC LTO" else null,
-                        if (build.hasIntegratedModules) "Integrated Modules" else null,
-                        if (build.hasCassScheduler) "CASS" else null,
-                    ).joinToString(" • "),
-                )
-                if (!build.cmdline.isNullOrBlank()) {
-                    TextButton(
-                        onClick = { showCmdline = !showCmdline },
-                        contentPadding = PaddingValues(0.dp),
-                    ) {
-                        Text(if (showCmdline) "Hide /proc/cmdline" else "Show /proc/cmdline")
-                    }
-                    if (showCmdline) {
-                        Text(
-                            text = build.cmdline,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    if (state.idroidModeEnabled) {
+                        InfoKeyValueRow(
+                            label = "iDroid Boost",
+                            value = "Active",
+                            valueColor = MaterialTheme.colorScheme.primary,
                         )
                     }
                 }
             }
         }
-
-        // Deep Device & Security Info (Non-Root + Root!)
-        item {
-            SectionHeader(title = "Device & Boot Security", icon = Icons.Rounded.PhoneAndroid)
-        }
-        item {
-            TonalCard {
-                InfoKeyValueRow("Device", "${dev.manufacturer} ${dev.model}")
-                InfoKeyValueRow("Codename / Board", "${dev.codename} / ${dev.board}", monospace = true)
-                InfoKeyValueRow("SoC", "${dev.socName} (${dev.cpuCores} cores)")
-                InfoKeyValueRow("Android", "Android ${dev.androidRelease} (SDK ${dev.sdkInt})")
-                InfoKeyValueRow("Security Patch", dev.securityPatch, monospace = true)
-                InfoKeyValueRow("Build ID", dev.buildDisplay, monospace = true)
-                InfoKeyValueRow("Display", dev.displaySummary)
-                InfoKeyValueRow("Total RAM", "${dev.ramTotalMb} MB")
-                InfoKeyValueRow(
-                    "Internal Storage",
-                    String.format("%.1f / %.1f GB", dev.storageUsedGb, dev.storageTotalGb),
-                )
-                InfoKeyValueRow("Uptime", formatUptime(dev.uptimeMs))
-                InfoKeyValueRow("Bootloader", dev.bootloader, monospace = true)
-                InfoKeyValueRow("Baseband", dev.baseband, monospace = true)
-                InfoKeyValueRow("ABIs", dev.abiList, monospace = true)
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                dev.selinuxMode?.let {
-                    InfoKeyValueRow(
-                        label = "SELinux",
-                        value = it,
-                        icon = Icons.Rounded.Security,
-                        valueColor = if (it.equals("Enforcing", ignoreCase = true)) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.error
-                        },
-                    )
-                }
-                dev.verifiedBootState?.let {
-                    InfoKeyValueRow("Verified Boot", it, icon = Icons.Rounded.Shield, monospace = true)
-                }
-                dev.verityMode?.let {
-                    InfoKeyValueRow("dm-verity", it, monospace = true)
-                }
-                dev.activeSlot?.let {
-                    InfoKeyValueRow("Active Slot", it, monospace = true)
-                }
-                dev.bootloaderLockState?.let {
-                    InfoKeyValueRow("Bootloader State", it)
-                }
-            }
-        }
     }
-}
-
-private fun rootMethodIcon(method: RootMethod): ImageVector = when (method) {
-    RootMethod.KERNELSU_NEXT -> Icons.Rounded.AdminPanelSettings
-    RootMethod.KERNELSU -> Icons.Rounded.VerifiedUser
-    RootMethod.MAGISK -> Icons.Rounded.Security
-    RootMethod.APATCH -> Icons.Rounded.Shield
-    RootMethod.SU_OTHER -> Icons.Rounded.Terminal
-    RootMethod.NONE -> Icons.Rounded.GppBad
 }

@@ -20,11 +20,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -68,16 +68,17 @@ import org.wonderful.kernelmanager.ui.FlashStage
 import org.wonderful.kernelmanager.ui.MainViewModel
 import org.wonderful.kernelmanager.ui.components.InfoKeyValueRow
 import org.wonderful.kernelmanager.ui.screens.AboutDialog
-import org.wonderful.kernelmanager.ui.screens.ComputeScreen
+import org.wonderful.kernelmanager.ui.screens.DeviceScreen
 import org.wonderful.kernelmanager.ui.screens.KernelFlasherDialog
 import org.wonderful.kernelmanager.ui.screens.OverviewScreen
 import org.wonderful.kernelmanager.ui.screens.PowerScreen
 import org.wonderful.kernelmanager.ui.screens.SystemScreen
-import org.wonderful.kernelmanager.ui.screens.VoltageScreen
+import org.wonderful.kernelmanager.ui.screens.TuneScreen
 import org.wonderful.kernelmanager.ui.theme.WonderfulTheme
 
 private data class NavTab(
     val label: String,
+    val title: String,
     val icon: ImageVector,
 )
 
@@ -183,11 +184,11 @@ private fun WonderfulApp(vm: MainViewModel) {
 
     val tabs = remember {
         listOf(
-            NavTab("Overview", Icons.Rounded.Dashboard),
-            NavTab("Compute", Icons.Rounded.Memory),
-            NavTab("Voltage", Icons.Rounded.Bolt),
-            NavTab("Power", Icons.Rounded.BatteryChargingFull),
-            NavTab("System", Icons.Rounded.Tune),
+            NavTab("Overview", "Wonderful Manager", Icons.Rounded.Dashboard),
+            NavTab("Device", "Device Info", Icons.Rounded.PhoneAndroid),
+            NavTab("Tune", "CPU, GPU & Voltage", Icons.Rounded.Tune),
+            NavTab("Power", "Power & Health", Icons.Rounded.BatteryChargingFull),
+            NavTab("System", "System & Flasher", Icons.Rounded.Settings),
         )
     }
 
@@ -209,7 +210,7 @@ private fun WonderfulApp(vm: MainViewModel) {
                             )
                         }
                         Text(
-                            text = if (selectedTab == 0) "Wonderful Manager" else tabs[selectedTab].label,
+                            text = tabs[selectedTab].title,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
@@ -257,18 +258,21 @@ private fun WonderfulApp(vm: MainViewModel) {
                         state = state,
                         onApplyProfile = vm::applyProfile,
                         onToggleGraphs = vm::setShowOverviewGraphs,
+                        onOpenDeviceInfo = { selectedTab = 1 },
                         onRequestExportProfile = launchExport,
                         onRequestImportProfile = launchImport,
                         onRequestFlashKernel = launchFlashPicker,
                     )
-                    1 -> ComputeScreen(
+                    1 -> DeviceScreen(
+                        state = state,
+                        onCopiedReport = vm::showToast,
+                    )
+                    2 -> TuneScreen(
                         state = state,
                         onApplySysfs = { p, v, l -> vm.applySysfs(p, v, l) },
-                    )
-                    2 -> VoltageScreen(
-                        state = state,
                         onApplyMargin = vm::applyVoltageMargin,
-                        onResetAll = vm::resetAllVoltages,
+                        onApplyVoltagePreset = vm::applyVoltagePreset,
+                        onResetAllVoltages = vm::resetAllVoltages,
                         onInspectFvTable = vm::inspectFvTable,
                         onDismissFvTable = vm::dismissFvTable,
                     )
@@ -283,6 +287,7 @@ private fun WonderfulApp(vm: MainViewModel) {
                         onResizeZram = vm::resizeZram,
                         onDropCaches = vm::dropCaches,
                         onSetSelinuxEnforcing = vm::setSelinuxEnforcing,
+                        onSetIdroidMode = vm::setIdroidMode,
                         onRequestFlashKernel = launchFlashPicker,
                         onBackupBootPartitions = vm::backupBootPartitions,
                         onReboot = vm::rebootDevice,

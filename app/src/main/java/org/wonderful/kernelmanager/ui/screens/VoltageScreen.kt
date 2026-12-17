@@ -2,28 +2,39 @@ package org.wonderful.kernelmanager.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -33,21 +44,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.wonderful.kernelmanager.data.FvTableInfo
 import org.wonderful.kernelmanager.hardware.VoltageBackend
+import org.wonderful.kernelmanager.hardware.VoltageDomainSpec
+import org.wonderful.kernelmanager.hardware.VoltageSpec
 import org.wonderful.kernelmanager.ui.MainUiState
 import org.wonderful.kernelmanager.ui.MainViewModel
 import org.wonderful.kernelmanager.ui.components.AlertBannerCard
 import org.wonderful.kernelmanager.ui.components.InfoTipButton
 import org.wonderful.kernelmanager.ui.components.SectionHeader
 import org.wonderful.kernelmanager.ui.components.SettingTips
-import org.wonderful.kernelmanager.ui.components.SliderSettingRow
 import org.wonderful.kernelmanager.ui.components.TonalCard
 import org.wonderful.kernelmanager.ui.components.formatKhz
 import kotlin.math.roundToInt
 
+private val uvPresets = listOf(
+    "Stock (0 mV)" to 0,
+    "Mild (-18.75 mV)" to -18750,
+    "Moderate (-31.25 mV)" to -31250,
+    "Aggressive (-43.75 mV)" to -43750,
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoltageScreen(
     state: MainUiState,
     onApplyMargin: (domainId: String, path: String, uv: Int) -> Unit,
+    onApplyVoltagePreset: (targetUv: Int, label: String) -> Unit,
     onResetAll: () -> Unit,
     onInspectFvTable: (domainId: String, fvTablePath: String) -> Unit,
     onDismissFvTable: () -> Unit,
@@ -108,10 +129,25 @@ fun VoltageScreen(
                     InfoTipButton(tip = SettingTips.voltageMargins)
                 }
                 Text(
-                    text = "Adjusts per-domain ACPM margin in ${voltSpec.stepUv / 1000.0} mV steps. Start gently (-12.5 mV) and stress-test before enabling Apply UV on Boot. Tap FV / ECT Table to check live SRAM voltage readback.",
+                    text = "Live ${voltSpec.stepUv / 1000.0} mV steps with instant apply. Quick presets tune CPU + DSU + GPU domains together; fine-tune individual domains below.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val litLive = snap?.voltageMarginsUv?.get("lit") ?: 0
+                    val bigLive = snap?.voltageMarginsUv?.get("big") ?: 0
+                    for ((label, uv) in uvPresets) {
+                        FilterChip(
+                            selected = litLive == uv && bigLive == uv,
+                            enabled = state.hasRoot,
+                            onClick = { onApplyVoltagePreset(uv, label) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
                 OutlinedButton(
                     onClick = onResetAll,
                     enabled = state.hasRoot,
@@ -133,46 +169,152 @@ fun VoltageScreen(
             for (domain in domains) {
                 item(key = "uv_${domain.id}") {
                     val liveUv = snap?.voltageMarginsUv?.get(domain.id) ?: 0
-                    var draftUv by remember(domain.id, liveUv) { mutableFloatStateOf(liveUv.toFloat()) }
+                    VoltageDomainCard(
+                        domain = domain,
+                        voltSpec = voltSpec,
+                        stepCount = stepCount,
+                        liveUv = liveUv,
+                        hasRoot = state.hasRoot,
+                        onApplyMargin = onApplyMargin,
+                        onInspectFvTable = onInspectFvTable,
+                    )
+                }
+            }
+        }
+    }
+}
 
-                    TonalCard {
-                        SliderSettingRow(
-                            title = domain.label,
-                            valueLabel = MainViewModel.formatMv(draftUv.roundToInt()),
-                            value = draftUv,
-                            valueRange = voltSpec.minUv.toFloat()..voltSpec.maxUv.toFloat(),
-                            steps = stepCount.coerceAtLeast(0),
-                            enabled = state.hasRoot,
-                            onValueChange = { raw ->
-                                val snapped = (raw / voltSpec.stepUv).roundToInt() * voltSpec.stepUv
-                                draftUv = snapped.toFloat()
-                            },
-                            onValueChangeFinished = {
-                                val target = (draftUv / voltSpec.stepUv).roundToInt() * voltSpec.stepUv
-                                onApplyMargin(domain.id, domain.marginPath, target)
-                            },
-                        )
+@Composable
+private fun VoltageDomainCard(
+    domain: VoltageDomainSpec,
+    voltSpec: VoltageSpec,
+    stepCount: Int,
+    liveUv: Int,
+    hasRoot: Boolean,
+    onApplyMargin: (domainId: String, path: String, uv: Int) -> Unit,
+    onInspectFvTable: (domainId: String, fvTablePath: String) -> Unit,
+) {
+    var sliderUv by remember(domain.id) { mutableFloatStateOf(liveUv.toFloat()) }
+    var dragging by remember(domain.id) { mutableStateOf(false) }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Live: ${MainViewModel.formatMv(liveUv)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            domain.fvTablePath?.let { fvPath ->
-                                FilledTonalButton(
-                                    onClick = { onInspectFvTable(domain.id, fvPath) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                ) {
-                                    Text("FV / ECT Table", style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-                        }
+    // Keep slider synced with kernel readback only when user isn't actively dragging.
+    LaunchedEffect(liveUv) {
+        if (!dragging) {
+            sliderUv = liveUv.toFloat()
+        }
+    }
+
+    fun stepBy(deltaSteps: Int) {
+        val next = (liveUv + deltaSteps * voltSpec.stepUv).coerceIn(voltSpec.minUv, voltSpec.maxUv)
+        sliderUv = next.toFloat()
+        onApplyMargin(domain.id, domain.marginPath, next)
+    }
+
+    val shownUv = sliderUv.roundToInt()
+
+    TonalCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = domain.label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "Active: ${MainViewModel.formatMv(liveUv)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (liveUv != 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = MainViewModel.formatMv(shownUv),
+                style = MaterialTheme.typography.titleMedium,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                color = when {
+                    shownUv < 0 -> MaterialTheme.colorScheme.primary
+                    shownUv > 0 -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilledTonalIconButton(
+                onClick = { stepBy(-1) },
+                enabled = hasRoot && liveUv > voltSpec.minUv,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(Icons.Rounded.Remove, contentDescription = "-6.25 mV", modifier = Modifier.size(18.dp))
+            }
+
+            Slider(
+                value = sliderUv.coerceIn(voltSpec.minUv.toFloat(), voltSpec.maxUv.toFloat()),
+                onValueChange = { raw ->
+                    dragging = true
+                    val snapped = (raw / voltSpec.stepUv).roundToInt() * voltSpec.stepUv
+                    sliderUv = snapped.toFloat()
+                },
+                onValueChangeFinished = {
+                    dragging = false
+                    val target = (sliderUv / voltSpec.stepUv).roundToInt() * voltSpec.stepUv
+                    onApplyMargin(domain.id, domain.marginPath, target)
+                },
+                valueRange = voltSpec.minUv.toFloat()..voltSpec.maxUv.toFloat(),
+                steps = stepCount.coerceAtLeast(0),
+                enabled = hasRoot,
+                modifier = Modifier.weight(1f),
+            )
+
+            FilledTonalIconButton(
+                onClick = { stepBy(1) },
+                enabled = hasRoot && liveUv < voltSpec.maxUv,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = "+6.25 mV", modifier = Modifier.size(18.dp))
+            }
+        }
+
+        if (domain.fvTablePath != null || liveUv != 0) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (liveUv != 0) {
+                    TextButton(
+                        onClick = {
+                            sliderUv = 0f
+                            onApplyMargin(domain.id, domain.marginPath, 0)
+                        },
+                        enabled = hasRoot,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("Reset 0 mV", style = MaterialTheme.typography.labelMedium)
+                    }
+                } else {
+                    Text(
+                        text = "Stock voltage",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                domain.fvTablePath?.let { fvPath ->
+                    FilledTonalButton(
+                        onClick = { onInspectFvTable(domain.id, fvPath) },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Text("FV / ECT Table", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }

@@ -46,6 +46,10 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_SHOW_GRAPHS, true)
         set(value) = prefs.edit().putBoolean(KEY_SHOW_GRAPHS, value).apply()
 
+    var idroidModeEnabled: Boolean
+        get() = prefs.getBoolean(KEY_IDROID_MODE, false)
+        set(value) = prefs.edit().putBoolean(KEY_IDROID_MODE, value).apply()
+
     var activeProfile: String
         get() = prefs.getString(KEY_ACTIVE_PROFILE, "Balanced") ?: "Balanced"
         set(value) = prefs.edit().putString(KEY_ACTIVE_PROFILE, value).apply()
@@ -118,6 +122,7 @@ class SettingsStore(context: Context) {
         private const val KEY_ZRAM_ALGO = "zram_algo"
         private const val KEY_ZRAM_SIZE_MB = "zram_size_mb"
         private const val KEY_SHOW_GRAPHS = "show_overview_graphs"
+        private const val KEY_IDROID_MODE = "idroid_mode_enabled"
         private const val KEY_ACTIVE_PROFILE = "active_profile"
     }
 }

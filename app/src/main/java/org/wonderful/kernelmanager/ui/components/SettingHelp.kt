@@ -182,4 +182,10 @@ object SettingTips {
         description = "Shows or switches the kernel SELinux enforcement state between Enforcing (blocks unauthorized access) and Permissive (logs denials without blocking).",
         caution = "Always keep SELinux in Enforcing mode for daily use and Play Integrity. Permissive mode is strictly for debugging.",
     )
+
+    val idroidBoost = SettingTip(
+        title = "iDroid & Virtualization Boost",
+        description = "Optimizes Android & kernel runtime for tiann/iDroid (native iOS on Android via seccomp + Metal-to-Vulkan) and AVF/KVM VMs: lifts Android's phantom process killer limit, raises vm.max_map_count to 262,144 for large dyld caches, sets fast 500 us schedutil ramp, boosts Mali GPU headroom for 120 FPS Vulkan rendering, and tunes KVM halt-poll latency.",
+        caution = "Disabling power-efficient workqueues and raising GPU headroom uses slightly more battery while enabled. Toggle back OFF when you finish running iDroid or VMs.",
+    )
 }

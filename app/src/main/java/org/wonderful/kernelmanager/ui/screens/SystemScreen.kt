@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NetworkCheck
+import androidx.compose.material.icons.rounded.PhoneIphone
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Security
@@ -44,18 +45,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.wonderful.kernelmanager.ui.MainUiState
 import org.wonderful.kernelmanager.ui.components.AlertBannerCard
 import org.wonderful.kernelmanager.ui.components.ChipSelector
+import org.wonderful.kernelmanager.ui.components.ExpandableSectionCard
 import org.wonderful.kernelmanager.ui.components.InfoKeyValueRow
 import org.wonderful.kernelmanager.ui.components.InfoTipButton
-import org.wonderful.kernelmanager.ui.components.SectionHeader
 import org.wonderful.kernelmanager.ui.components.SettingTips
 import org.wonderful.kernelmanager.ui.components.SliderSettingRow
+import org.wonderful.kernelmanager.ui.components.StatusPill
 import org.wonderful.kernelmanager.ui.components.SwitchSettingRow
-import org.wonderful.kernelmanager.ui.components.TonalCard
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -78,6 +78,7 @@ fun SystemScreen(
     onResizeZram: (Int) -> Unit,
     onDropCaches: () -> Unit,
     onSetSelinuxEnforcing: (Boolean) -> Unit,
+    onSetIdroidMode: (Boolean) -> Unit,
     onRequestFlashKernel: () -> Unit,
     onBackupBootPartitions: () -> Unit,
     onReboot: (String) -> Unit,
@@ -91,6 +92,7 @@ fun SystemScreen(
     val hw = state.profile ?: return
     val sys = state.snapshot?.system
     val boot = state.bootSettings
+    val virt = hw.features.virtualization
 
     var pendingRebootMode by remember { mutableStateOf<Pair<String, String>?>(null) }
 
@@ -121,16 +123,149 @@ fun SystemScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Memory, ZRAM & VM
+        if (boot.uvGuardTripped) {
+            item {
+                AlertBannerCard(
+                    icon = Icons.Rounded.WarningAmber,
+                    title = "UV Boot-Loop Guard Tripped",
+                    message = "A previous boot failed while applying voltage margins. UV apply-on-boot was skipped automatically for safety.",
+                    isError = true,
+                )
+            }
+        }
+
+        // 1. Kernel Flasher & Backups (expanded by default — quick access!)
         item {
-            SectionHeader(
+            ExpandableSectionCard(
+                title = "Kernel Flasher & Backups",
+                subtitle = "Flash AnyKernel3 ZIP • Backup boot partitions • Power menu",
+                icon = Icons.Rounded.SystemUpdate,
+                tip = SettingTips.kernelFlasher,
+                initiallyExpanded = true,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onRequestFlashKernel,
+                        enabled = state.hasRoot && !state.busy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Flash ZIP")
+                    }
+                    OutlinedButton(
+                        onClick = onBackupBootPartitions,
+                        enabled = state.hasRoot && !state.busy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Backup Boot")
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { pendingRebootMode = "reboot" to "" },
+                        enabled = state.hasRoot,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Reboot")
+                    }
+                    OutlinedButton(
+                        onClick = { pendingRebootMode = "reboot to Bootloader" to "bootloader" },
+                        enabled = state.hasRoot,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Bootloader")
+                    }
+                    OutlinedButton(
+                        onClick = { pendingRebootMode = "reboot to Recovery" to "recovery" },
+                        enabled = state.hasRoot,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Recovery")
+                    }
+                }
+            }
+        }
+
+        // 2. iDroid & Virtualization (KVM / pKVM)
+        item {
+            ExpandableSectionCard(
+                title = "iDroid & Virtualization",
+                subtitle = (if (state.idroidModeEnabled) "Boost ON" else "Boost OFF") + " • ${virt.kvmMode}",
+                icon = Icons.Rounded.PhoneIphone,
+                tip = SettingTips.idroidBoost,
+                initiallyExpanded = true,
+            ) {
+                SwitchSettingRow(
+                    title = "iDroid & Virtualization Boost",
+                    subtitle = "Disables phantom process killer, raises vm.max_map_count to 262k, boosts Mali GPU headroom & fast schedutil ramp",
+                    checked = state.idroidModeEnabled,
+                    enabled = state.hasRoot && !state.busy,
+                    tip = SettingTips.idroidBoost,
+                    onCheckedChange = onSetIdroidMode,
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    StatusPill(label = "/dev/kvm", active = virt.hasKvmDevice)
+                    StatusPill(label = "BPF JIT", active = virt.hasBpfJit)
+                    StatusPill(label = "LSE Atomics", active = virt.hasLseAtomics)
+                    StatusPill(label = "ARMv8.3 PAC", active = virt.hasPtrAuth)
+                    StatusPill(label = "vhost-vsock", active = virt.hasVhostVsock)
+                    StatusPill(label = "vhost-net", active = virt.hasVhostNet)
+                }
+
+                sys?.maxMapCount?.let { cur ->
+                    ChipSelector(
+                        label = "vm.max_map_count (higher helps iDroid & large VMs)",
+                        selected = cur.toString(),
+                        options = listOf("65530", "131072", "262144", "524288"),
+                        enabled = state.hasRoot,
+                        onSelected = { onApplySysfs("/proc/sys/vm/max_map_count", it, "vm.max_map_count") },
+                    )
+                }
+
+                sys?.kvmHaltPollNs?.let { curNs ->
+                    ChipSelector(
+                        label = "KVM halt_poll_ns (VM wakeup latency)",
+                        selected = curNs.toString(),
+                        options = listOf("0", "50000", "200000", "400000"),
+                        enabled = state.hasRoot,
+                        onSelected = {
+                            onApplySysfs("/sys/module/kvm/parameters/halt_poll_ns", it, "KVM halt_poll_ns")
+                        },
+                    )
+                }
+            }
+        }
+
+        // 3. Memory, ZRAM & VM
+        item {
+            val zramSummary = if (sys != null && sys.zramTotalMb > 0L) {
+                "ZRAM ${sys.zramUsedMb}/${sys.zramTotalMb} MB (${sys.zramAlgo}) • swap ${sys.swappiness ?: "--"}"
+            } else {
+                "MGLRU • Virtual Memory • Page Cache"
+            }
+            ExpandableSectionCard(
                 title = "Memory, ZRAM & Swap",
+                subtitle = zramSummary,
                 icon = Icons.Rounded.Memory,
                 tip = SettingTips.vmTuning,
-            )
-        }
-        item {
-            TonalCard {
+            ) {
                 if (sys != null && (sys.zramTotalMb > 0L || sys.zramAvailableAlgos.isNotEmpty())) {
                     val zramFrac = if (sys.zramTotalMb > 0L) {
                         (sys.zramUsedMb.toFloat() / sys.zramTotalMb.toFloat()).coerceIn(0f, 1f)
@@ -147,10 +282,7 @@ fun SystemScreen(
                         monospace = true,
                     )
                     if (sys.zramTotalMb > 0L) {
-                        LinearProgressIndicator(
-                            progress = { zramFrac },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        LinearProgressIndicator(progress = { zramFrac }, modifier = Modifier.fillMaxWidth())
                     }
                     sys.zramWritebackLimit?.let { wb ->
                         InfoKeyValueRow("Writeback limit", "$wb pages", monospace = true)
@@ -207,11 +339,7 @@ fun SystemScreen(
                         enabled = state.hasRoot,
                         tip = SettingTips.mglru,
                         onCheckedChange = { enabled ->
-                            onApplySysfs(
-                                "/sys/kernel/mm/lru_gen/enabled",
-                                if (enabled) "7" else "0",
-                                "MGLRU",
-                            )
+                            onApplySysfs("/sys/kernel/mm/lru_gen/enabled", if (enabled) "7" else "0", "MGLRU")
                         },
                     )
                     sys?.mglruMinTtlMs?.let { curTtl ->
@@ -225,11 +353,7 @@ fun SystemScreen(
                             enabled = state.hasRoot && sys.mglruEnabled == true,
                             onValueChange = { ttlVal = (it / 500f).roundToInt() * 500f },
                             onValueChangeFinished = {
-                                onApplySysfs(
-                                    "/sys/kernel/mm/lru_gen/min_ttl_ms",
-                                    ttlVal.roundToInt().toString(),
-                                    "MGLRU min_ttl_ms",
-                                )
+                                onApplySysfs("/sys/kernel/mm/lru_gen/min_ttl_ms", ttlVal.roundToInt().toString(), "MGLRU min_ttl_ms")
                             },
                         )
                     }
@@ -264,11 +388,7 @@ fun SystemScreen(
                         enabled = state.hasRoot,
                         onValueChange = { vfsVal = (it / 10f).roundToInt() * 10f },
                         onValueChangeFinished = {
-                            onApplySysfs(
-                                "/proc/sys/vm/vfs_cache_pressure",
-                                vfsVal.roundToInt().toString(),
-                                "vfs_cache_pressure",
-                            )
+                            onApplySysfs("/proc/sys/vm/vfs_cache_pressure", vfsVal.roundToInt().toString(), "vfs_cache_pressure")
                         },
                     )
                 }
@@ -300,11 +420,7 @@ fun SystemScreen(
                         enabled = state.hasRoot,
                         onValueChange = { bgVal = it.roundToInt().toFloat() },
                         onValueChangeFinished = {
-                            onApplySysfs(
-                                "/proc/sys/vm/dirty_background_ratio",
-                                bgVal.roundToInt().toString(),
-                                "dirty_background_ratio",
-                            )
+                            onApplySysfs("/proc/sys/vm/dirty_background_ratio", bgVal.roundToInt().toString(), "dirty_background_ratio")
                         },
                     )
                 }
@@ -325,9 +441,7 @@ fun SystemScreen(
                         selected = cur.toString(),
                         options = listOf("10", "50", "100", "150", "200", "300"),
                         enabled = state.hasRoot,
-                        onSelected = {
-                            onApplySysfs("/proc/sys/vm/watermark_scale_factor", it, "watermark_scale_factor")
-                        },
+                        onSelected = { onApplySysfs("/proc/sys/vm/watermark_scale_factor", it, "watermark_scale_factor") },
                     )
                 }
 
@@ -338,9 +452,7 @@ fun SystemScreen(
                         options = sys!!.thpAvailableModes,
                         enabled = state.hasRoot,
                         tip = SettingTips.thp,
-                        onSelected = {
-                            onApplySysfs("/sys/kernel/mm/transparent_hugepage/enabled", it, "THP mode")
-                        },
+                        onSelected = { onApplySysfs("/sys/kernel/mm/transparent_hugepage/enabled", it, "THP mode") },
                     )
                 }
 
@@ -357,26 +469,22 @@ fun SystemScreen(
             }
         }
 
-        // Storage & Block I/O
+        // 4. Storage & Block I/O
         hw.blockDevice?.let { dev ->
             item {
-                SectionHeader(
+                ExpandableSectionCard(
                     title = "Storage & Block I/O ($dev)",
+                    subtitle = "${sys?.ioScheduler ?: "--"} • ${sys?.readAheadKb ?: 0} KB read-ahead",
                     icon = Icons.Rounded.Storage,
                     tip = SettingTips.ioScheduler,
-                )
-            }
-            item {
-                TonalCard {
+                ) {
                     if (!sys?.ioAvailableSchedulers.isNullOrEmpty()) {
                         ChipSelector(
                             label = "I/O scheduler",
                             selected = sys?.ioScheduler,
                             options = sys!!.ioAvailableSchedulers,
                             enabled = state.hasRoot,
-                            onSelected = {
-                                onApplySysfs("/sys/block/$dev/queue/scheduler", it, "I/O scheduler")
-                            },
+                            onSelected = { onApplySysfs("/sys/block/$dev/queue/scheduler", it, "I/O scheduler") },
                         )
                     }
                     sys?.readAheadKb?.let { curRa ->
@@ -385,9 +493,7 @@ fun SystemScreen(
                             selected = curRa.toString(),
                             options = listOf("64", "128", "256", "512", "1024", "2048"),
                             enabled = state.hasRoot,
-                            onSelected = {
-                                onApplySysfs("/sys/block/$dev/queue/read_ahead_kb", it, "read-ahead")
-                            },
+                            onSelected = { onApplySysfs("/sys/block/$dev/queue/read_ahead_kb", it, "read-ahead") },
                         )
                     }
                     sys?.ioStats?.let { cur ->
@@ -397,20 +503,16 @@ fun SystemScreen(
                             checked = cur,
                             enabled = state.hasRoot,
                             tip = SettingTips.blockQueueFlags,
-                            onCheckedChange = {
-                                onApplySysfs("/sys/block/$dev/queue/iostats", if (it) "1" else "0", "iostats")
-                            },
+                            onCheckedChange = { onApplySysfs("/sys/block/$dev/queue/iostats", if (it) "1" else "0", "iostats") },
                         )
                     }
                     sys?.ioAddRandom?.let { cur ->
                         SwitchSettingRow(
                             title = "Storage entropy (add_random)",
-                            subtitle = "Use flash I/O timing as RNG input (disable for lower overhead)",
+                            subtitle = "Use flash I/O timing as RNG input",
                             checked = cur,
                             enabled = state.hasRoot,
-                            onCheckedChange = {
-                                onApplySysfs("/sys/block/$dev/queue/add_random", if (it) "1" else "0", "add_random")
-                            },
+                            onCheckedChange = { onApplySysfs("/sys/block/$dev/queue/add_random", if (it) "1" else "0", "add_random") },
                         )
                     }
                     sys?.ioRqAffinity?.let { cur ->
@@ -440,7 +542,6 @@ fun SystemScreen(
                             onSelected = { onApplySysfs("/sys/block/$dev/queue/nomerges", it, "nomerges") },
                         )
                     }
-
                     val ufsDir = hw.ufsDir
                     if (ufsDir != null && (sys?.ufsClkScale != null || sys?.ufsClkGate != null)) {
                         HorizontalDivider()
@@ -450,20 +551,16 @@ fun SystemScreen(
                                 subtitle = "Dynamically scales UFS bus frequency based on I/O load",
                                 checked = cur,
                                 enabled = state.hasRoot,
-                                onCheckedChange = {
-                                    onApplySysfs("$ufsDir/clkscale_enable", if (it) "1" else "0", "UFS clock scaling")
-                                },
+                                onCheckedChange = { onApplySysfs("$ufsDir/clkscale_enable", if (it) "1" else "0", "UFS clock scaling") },
                             )
                         }
                         sys.ufsClkGate?.let { cur ->
                             SwitchSettingRow(
                                 title = "UFS clock gating",
-                                subtitle = "Gates UFS interface clock when storage is idle to save power",
+                                subtitle = "Gates UFS interface clock when storage is idle",
                                 checked = cur,
                                 enabled = state.hasRoot,
-                                onCheckedChange = {
-                                    onApplySysfs("$ufsDir/clkgate_enable", if (it) "1" else "0", "UFS clock gating")
-                                },
+                                onCheckedChange = { onApplySysfs("$ufsDir/clkgate_enable", if (it) "1" else "0", "UFS clock gating") },
                             )
                         }
                     }
@@ -471,25 +568,21 @@ fun SystemScreen(
             }
         }
 
-        // Networking
+        // 5. Networking & TCP Stack
         item {
-            SectionHeader(
+            ExpandableSectionCard(
                 title = "Networking & TCP Stack",
+                subtitle = "${sys?.tcpCongestion ?: "--"} • ${sys?.defaultQdisc ?: "--"}",
                 icon = Icons.Rounded.NetworkCheck,
                 tip = SettingTips.tcpCongestion,
-            )
-        }
-        item {
-            TonalCard {
+            ) {
                 if (!sys?.tcpAvailableCongestions.isNullOrEmpty()) {
                     ChipSelector(
                         label = "TCP congestion control",
                         selected = sys?.tcpCongestion,
                         options = sys!!.tcpAvailableCongestions,
                         enabled = state.hasRoot,
-                        onSelected = {
-                            onApplySysfs("/proc/sys/net/ipv4/tcp_congestion_control", it, "TCP congestion")
-                        },
+                        onSelected = { onApplySysfs("/proc/sys/net/ipv4/tcp_congestion_control", it, "TCP congestion") },
                     )
                 }
                 ChipSelector(
@@ -497,9 +590,7 @@ fun SystemScreen(
                     selected = sys?.defaultQdisc,
                     options = listOf("fq", "fq_codel", "pfifo_fast"),
                     enabled = state.hasRoot,
-                    onSelected = {
-                        onApplySysfs("/proc/sys/net/core/default_qdisc", it, "default qdisc")
-                    },
+                    onSelected = { onApplySysfs("/proc/sys/net/core/default_qdisc", it, "default qdisc") },
                 )
                 sys?.tcpEcn?.let { cur ->
                     ChipSelector(
@@ -517,9 +608,7 @@ fun SystemScreen(
                         subtitle = "Reroutes flows when congestion/ECN signals spike",
                         checked = cur,
                         enabled = state.hasRoot,
-                        onCheckedChange = {
-                            onApplySysfs("/proc/sys/net/ipv4/tcp_plb_enabled", if (it) "1" else "0", "TCP PLB")
-                        },
+                        onCheckedChange = { onApplySysfs("/proc/sys/net/ipv4/tcp_plb_enabled", if (it) "1" else "0", "TCP PLB") },
                     )
                 }
                 sys?.tcpFastOpen?.let { cur ->
@@ -537,9 +626,7 @@ fun SystemScreen(
                         subtitle = "Required for accurate RTT estimation (recommended ON for BBR)",
                         checked = cur,
                         enabled = state.hasRoot,
-                        onCheckedChange = {
-                            onApplySysfs("/proc/sys/net/ipv4/tcp_timestamps", if (it) "1" else "0", "TCP timestamps")
-                        },
+                        onCheckedChange = { onApplySysfs("/proc/sys/net/ipv4/tcp_timestamps", if (it) "1" else "0", "TCP timestamps") },
                     )
                 }
                 sys?.tcpSack?.let { cur ->
@@ -548,24 +635,25 @@ fun SystemScreen(
                         subtitle = "Speeds up recovery from isolated packet loss",
                         checked = cur,
                         enabled = state.hasRoot,
-                        onCheckedChange = {
-                            onApplySysfs("/proc/sys/net/ipv4/tcp_sack", if (it) "1" else "0", "TCP SACK")
-                        },
+                        onCheckedChange = { onApplySysfs("/proc/sys/net/ipv4/tcp_sack", if (it) "1" else "0", "TCP SACK") },
                     )
                 }
             }
         }
 
-        // Security & Kernel Runtime
+        // 6. Security & Runtime
         item {
-            SectionHeader(
+            val seLabel = when (sys?.selinuxEnforcing) {
+                true -> "SELinux Enforcing"
+                false -> "SELinux Permissive"
+                null -> hw.deviceInfo.selinuxMode ?: "Restricted (needs root)"
+            }
+            ExpandableSectionCard(
                 title = "Security & Runtime",
+                subtitle = "$seLabel • ${sys?.entropyAvail ?: "--"} bits entropy",
                 icon = Icons.Rounded.Security,
                 tip = SettingTips.selinuxControl,
-            )
-        }
-        item {
-            TonalCard {
+            ) {
                 val selinuxOn = sys?.selinuxEnforcing
                 if (selinuxOn != null) {
                     SwitchSettingRow(
@@ -577,10 +665,7 @@ fun SystemScreen(
                         onCheckedChange = onSetSelinuxEnforcing,
                     )
                 } else {
-                    InfoKeyValueRow(
-                        label = "SELinux mode",
-                        value = hw.deviceInfo.selinuxMode ?: "Unknown",
-                    )
+                    InfoKeyValueRow("SELinux mode", hw.deviceInfo.selinuxMode ?: "Restricted (needs root)")
                 }
                 sys?.entropyAvail?.let { ent ->
                     InfoKeyValueRow("Kernel RNG entropy", "$ent bits", monospace = true)
@@ -588,93 +673,15 @@ fun SystemScreen(
             }
         }
 
-        // Kernel Flasher & Backups
+        // 7. Profiles & Apply on Boot
         item {
-            SectionHeader(
-                title = "Kernel Flasher & Backups",
-                icon = Icons.Rounded.SystemUpdate,
-                tip = SettingTips.kernelFlasher,
-            )
-        }
-        item {
-            TonalCard {
-                Text(
-                    text = "Flash AnyKernel3 (.zip) packages directly via root, or dump current boot & vendor_kernel_boot partitions to Downloads/WonderfulBackups before flashing.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilledTonalButton(
-                        onClick = onRequestFlashKernel,
-                        enabled = state.hasRoot && !state.busy,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Flash ZIP")
-                    }
-                    OutlinedButton(
-                        onClick = onBackupBootPartitions,
-                        enabled = state.hasRoot && !state.busy,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Backup Boot")
-                    }
-                }
-                HorizontalDivider()
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { pendingRebootMode = "reboot" to "" },
-                        enabled = state.hasRoot,
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Reboot")
-                    }
-                    OutlinedButton(
-                        onClick = { pendingRebootMode = "reboot to Bootloader" to "bootloader" },
-                        enabled = state.hasRoot,
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("Bootloader")
-                    }
-                    OutlinedButton(
-                        onClick = { pendingRebootMode = "reboot to Recovery" to "recovery" },
-                        enabled = state.hasRoot,
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("Recovery")
-                    }
-                }
-            }
-        }
-
-        // Profile Backup & Restore
-        item {
-            SectionHeader(
-                title = "Profile Import / Export",
-                icon = Icons.Rounded.Upload,
-                tip = SettingTips.profileBackup,
-            )
-        }
-        item {
-            TonalCard {
-                Text(
-                    text = "Export your saved sysfs tweaks, ZRAM setup, voltage margins, and boot preferences as a portable JSON file.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            ExpandableSectionCard(
+                title = "Profiles & Apply on Boot",
+                subtitle = "${boot.savedTweaksCount} tweaks • ${boot.savedUvCount} UV domains • delay ${boot.bootDelaySec}s",
+                icon = Icons.Rounded.RestartAlt,
+                tip = SettingTips.applyOnBoot,
+                initiallyExpanded = true,
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -698,29 +705,7 @@ fun SystemScreen(
                         Text("Import JSON")
                     }
                 }
-            }
-        }
-
-        // Apply on Boot
-        item {
-            SectionHeader(
-                title = "Apply on Boot",
-                icon = Icons.Rounded.RestartAlt,
-                tip = SettingTips.applyOnBoot,
-            )
-        }
-        if (boot.uvGuardTripped) {
-            item {
-                AlertBannerCard(
-                    icon = Icons.Rounded.WarningAmber,
-                    title = "UV Boot-Loop Guard Tripped",
-                    message = "A previous boot failed while applying voltage margins. UV apply-on-boot was skipped automatically for safety. Re-enable only after raising unstable margins.",
-                    isError = true,
-                )
-            }
-        }
-        item {
-            TonalCard {
+                HorizontalDivider()
                 SwitchSettingRow(
                     title = "Apply kernel tweaks on boot",
                     subtitle = "${boot.savedTweaksCount} saved settings",
