@@ -108,7 +108,10 @@ object ProfileTransfer {
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val path = keys.next()
-                if (path.startsWith("/sys/kernel/wonderful/volt_margin/") || path.startsWith("/sys/power/percent_margin/")) {
+                if (path.startsWith("wonderful:volt:") ||
+                    path.startsWith("/sys/kernel/wonderful/volt_margin/") ||
+                    path.startsWith("/sys/power/percent_margin/")
+                ) {
                     val rawUv = obj.optInt(path, 0).coerceIn(MIN_UV, MAX_UV)
                     val snapped = if (rawUv == 0) 0 else ((rawUv.toFloat() / STEP_UV).roundToInt() * STEP_UV)
                     if (snapped != 0) {

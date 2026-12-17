@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Download
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -46,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import org.wonderful.kernelmanager.data.MemoryCleanMode
 import org.wonderful.kernelmanager.ui.MainUiState
 import org.wonderful.kernelmanager.ui.components.AlertBannerCard
 import org.wonderful.kernelmanager.ui.components.ChipSelector
@@ -76,7 +79,8 @@ fun SystemScreen(
     onApplySysfs: (path: String, value: String, label: String?) -> Unit,
     onSwitchZramAlgo: (String) -> Unit,
     onResizeZram: (Int) -> Unit,
-    onDropCaches: () -> Unit,
+    onCleanMemory: (MemoryCleanMode) -> Unit,
+    onRunFstrim: () -> Unit,
     onSetSelinuxEnforcing: (Boolean) -> Unit,
     onSetIdroidMode: (Boolean) -> Unit,
     onRequestFlashKernel: () -> Unit,
@@ -231,10 +235,11 @@ fun SystemScreen(
 
                 sys?.maxMapCount?.let { cur ->
                     ChipSelector(
-                        label = "vm.max_map_count (higher helps iDroid & large VMs)",
+                        label = "vm.max_map_count (iDroid & large VMs)",
                         selected = cur.toString(),
-                        options = listOf("65530", "131072", "262144", "524288"),
+                        options = listOf("65530", "131072", "262144", "524288", "1048576"),
                         enabled = state.hasRoot,
+                        showCurrentValue = true,
                         onSelected = { onApplySysfs("/proc/sys/vm/max_map_count", it, "vm.max_map_count") },
                     )
                 }
@@ -245,6 +250,7 @@ fun SystemScreen(
                         selected = curNs.toString(),
                         options = listOf("0", "50000", "200000", "400000"),
                         enabled = state.hasRoot,
+                        showCurrentValue = true,
                         onSelected = {
                             onApplySysfs("/sys/module/kvm/parameters/halt_poll_ns", it, "KVM halt_poll_ns")
                         },
@@ -456,15 +462,77 @@ fun SystemScreen(
                     )
                 }
 
-                OutlinedButton(
-                    onClick = onDropCaches,
-                    enabled = state.hasRoot,
-                    shape = MaterialTheme.shapes.medium,
+                // Kernel Samepage Merging (KSM)
+                if (hw.miscControl.hasKsm && sys?.ksmRun != null) {
+                    HorizontalDivider()
+                    val ksmOn = sys.ksmRun == 1
+                    val pageKb = hw.deviceInfo.pageSizeKb.coerceAtLeast(4)
+                    val savedMb = ((sys.ksmPagesSharing ?: 0L) * pageKb) / 1024L
+                    SwitchSettingRow(
+                        title = "Kernel Samepage Merging (KSM)",
+                        subtitle = if (ksmOn) "Active · ~${savedMb} MB deduplicated" else "Merges identical RAM pages (great for VMs & containers)",
+                        checked = ksmOn,
+                        enabled = state.hasRoot,
+                        tip = SettingTips.ksm,
+                        onCheckedChange = { on ->
+                            onApplySysfs("/sys/kernel/mm/ksm/run", if (on) "1" else "0", "KSM")
+                        },
+                    )
+                    if (ksmOn) {
+                        sys.ksmPagesToScan?.let { cur ->
+                            ChipSelector(
+                                label = "KSM pages per scan",
+                                selected = cur.toString(),
+                                options = listOf("64", "100", "256", "512", "1024"),
+                                enabled = state.hasRoot,
+                                showCurrentValue = true,
+                                onSelected = { onApplySysfs("/sys/kernel/mm/ksm/pages_to_scan", it, "KSM pages_to_scan") },
+                            )
+                        }
+                        sys.ksmSleepMs?.let { cur ->
+                            ChipSelector(
+                                label = "KSM scan interval (ms)",
+                                selected = cur.toString(),
+                                options = listOf("50", "100", "200", "500", "1000"),
+                                enabled = state.hasRoot,
+                                showCurrentValue = true,
+                                onSelected = { onApplySysfs("/sys/kernel/mm/ksm/sleep_millisecs", it, "KSM sleep_ms") },
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+                Text(
+                    text = "Memory cleanup",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                FilledTonalButton(
+                    onClick = { onCleanMemory(MemoryCleanMode.FULL) },
+                    enabled = state.hasRoot && !state.busy,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Drop clean page caches")
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Full RAM clean (trim apps + caches + compact)")
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { onCleanMemory(MemoryCleanMode.DROP_CACHES) },
+                        enabled = state.hasRoot && !state.busy,
+                    ) { Text("Drop caches") }
+                    OutlinedButton(
+                        onClick = { onCleanMemory(MemoryCleanMode.COMPACT) },
+                        enabled = state.hasRoot && !state.busy,
+                    ) { Text("Compact RAM") }
+                    OutlinedButton(
+                        onClick = { onCleanMemory(MemoryCleanMode.TRIM_BG_APPS) },
+                        enabled = state.hasRoot && !state.busy,
+                    ) { Text("Trim bg apps") }
                 }
             }
         }
@@ -478,6 +546,14 @@ fun SystemScreen(
                     icon = Icons.Rounded.Storage,
                     tip = SettingTips.ioScheduler,
                 ) {
+                    val snap = state.snapshot
+                    if (snap != null) {
+                        InfoKeyValueRow(
+                            label = "Live Read / Write",
+                            value = String.format("%.1f / %.1f MB/s", snap.ioReadMbSec, snap.ioWriteMbSec),
+                            monospace = true,
+                        )
+                    }
                     if (!sys?.ioAvailableSchedulers.isNullOrEmpty()) {
                         ChipSelector(
                             label = "I/O scheduler",
@@ -542,6 +618,16 @@ fun SystemScreen(
                             onSelected = { onApplySysfs("/sys/block/$dev/queue/nomerges", it, "nomerges") },
                         )
                     }
+                    sys?.wbtLatUsec?.let { cur ->
+                        ChipSelector(
+                            label = "Writeback throttling latency (us, 0=off)",
+                            selected = cur.toString(),
+                            options = listOf("0", "2000", "5000", "25000", "75000"),
+                            enabled = state.hasRoot,
+                            showCurrentValue = true,
+                            onSelected = { onApplySysfs("/sys/block/$dev/queue/wbt_lat_usec", it, "wbt_lat_usec") },
+                        )
+                    }
                     val ufsDir = hw.ufsDir
                     if (ufsDir != null && (sys?.ufsClkScale != null || sys?.ufsClkGate != null)) {
                         HorizontalDivider()
@@ -563,6 +649,16 @@ fun SystemScreen(
                                 onCheckedChange = { onApplySysfs("$ufsDir/clkgate_enable", if (it) "1" else "0", "UFS clock gating") },
                             )
                         }
+                    }
+                    HorizontalDivider()
+                    OutlinedButton(
+                        onClick = onRunFstrim,
+                        enabled = state.hasRoot && !state.busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Run flash TRIM on /data")
                     }
                 }
             }
@@ -669,6 +765,96 @@ fun SystemScreen(
                 }
                 sys?.entropyAvail?.let { ent ->
                     InfoKeyValueRow("Kernel RNG entropy", "$ent bits", monospace = true)
+                }
+            }
+        }
+
+        // 6b. Kernel Misc, Entropy & Wakelocks (auto-detected)
+        val misc = hw.miscControl
+        if (misc.fsyncPath != null || misc.hasPrintk || misc.hasEntropyThresholds || misc.wakelockParams.isNotEmpty()) {
+            item {
+                ExpandableSectionCard(
+                    title = "Kernel misc & wakelocks",
+                    subtitle = buildString {
+                        append("Log level ${sys?.printkLevel ?: "--"}")
+                        if (misc.wakelockParams.isNotEmpty()) append(" · ${misc.wakelockParams.size} wakelocks")
+                    },
+                    icon = Icons.Rounded.Tune,
+                    tip = SettingTips.kernelMisc,
+                ) {
+                    misc.fsyncPath?.let { fpath ->
+                        sys?.fsyncEnabled?.let { on ->
+                            SwitchSettingRow(
+                                title = if ("dyn_fsync" in fpath) "Dynamic FSync" else "Filesystem FSync",
+                                subtitle = if ("dyn_fsync" in fpath) "Defers sync while screen is on" else "Disable only for benchmarks (risk of data loss on crash)",
+                                checked = on,
+                                enabled = state.hasRoot,
+                                tip = SettingTips.kernelMisc,
+                                onCheckedChange = { v -> onApplySysfs(fpath, if (v) "1" else "0", "FSync") },
+                            )
+                        }
+                    }
+                    if (misc.hasPrintk && sys?.printkLevel != null) {
+                        val curLabel = when {
+                            sys.printkLevel <= 2 -> "Quiet (1)"
+                            sys.printkLevel <= 5 -> "Normal (4)"
+                            else -> "Verbose (7)"
+                        }
+                        ChipSelector(
+                            label = "Kernel printk log level",
+                            selected = curLabel,
+                            options = listOf("Quiet (1)", "Normal (4)", "Verbose (7)"),
+                            enabled = state.hasRoot,
+                            onSelected = { choice ->
+                                val v = when {
+                                    choice.startsWith("Quiet") -> "1 4 1 7"
+                                    choice.startsWith("Verbose") -> "7 4 1 7"
+                                    else -> "4 4 1 7"
+                                }
+                                onApplySysfs("/proc/sys/kernel/printk", v, "printk level")
+                            },
+                        )
+                    }
+                    if (misc.hasEntropyThresholds && sys?.entropyReadThresh != null) {
+                        ChipSelector(
+                            label = "Entropy read wakeup threshold",
+                            selected = sys.entropyReadThresh.toString(),
+                            options = listOf("64", "128", "256", "512", "1024"),
+                            enabled = state.hasRoot,
+                            showCurrentValue = true,
+                            onSelected = { onApplySysfs("/proc/sys/kernel/random/read_wakeup_threshold", it, "entropy read threshold") },
+                        )
+                    }
+                    if (misc.hasEntropyThresholds && sys?.entropyWriteThresh != null) {
+                        ChipSelector(
+                            label = "Entropy write wakeup threshold",
+                            selected = sys.entropyWriteThresh.toString(),
+                            options = listOf("128", "256", "512", "1024", "2048"),
+                            enabled = state.hasRoot,
+                            showCurrentValue = true,
+                            onSelected = { onApplySysfs("/proc/sys/kernel/random/write_wakeup_threshold", it, "entropy write threshold") },
+                        )
+                    }
+                    if (misc.wakelockParams.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text(
+                            text = "Kernel wakelocks",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        for ((label, wpath) in misc.wakelockParams) {
+                            val checked = sys?.wakelockStates?.get(wpath) ?: true
+                            SwitchSettingRow(
+                                title = label,
+                                subtitle = if (checked) "Allowed (stock)" else "Blocked",
+                                checked = checked,
+                                enabled = state.hasRoot,
+                                onCheckedChange = { allow ->
+                                    onApplySysfs(wpath, if (allow) "Y" else "N", "$label wakelock")
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }

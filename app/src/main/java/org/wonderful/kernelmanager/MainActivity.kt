@@ -336,6 +336,7 @@ private fun WonderfulApp(vm: MainViewModel) {
                     2 -> TuneScreen(
                         state = state,
                         onApplySysfs = { p, v, l -> vm.applySysfs(p, v, l) },
+                        onApplyAndroidSetting = vm::applyAndroidSetting,
                         onApplyMargin = vm::applyVoltageMargin,
                         onApplyVoltagePreset = vm::applyVoltagePreset,
                         onResetAllVoltages = vm::resetAllVoltages,
@@ -351,7 +352,8 @@ private fun WonderfulApp(vm: MainViewModel) {
                         onApplySysfs = { p, v, l -> vm.applySysfs(p, v, l) },
                         onSwitchZramAlgo = vm::switchZramAlgo,
                         onResizeZram = vm::resizeZram,
-                        onDropCaches = vm::dropCaches,
+                        onCleanMemory = vm::cleanMemory,
+                        onRunFstrim = vm::runFstrim,
                         onSetSelinuxEnforcing = vm::setSelinuxEnforcing,
                         onSetIdroidMode = vm::setIdroidMode,
                         onRequestFlashKernel = launchFlashPicker,

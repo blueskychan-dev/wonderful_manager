@@ -188,4 +188,39 @@ object SettingTips {
         description = "Optimizes Android & kernel runtime for tiann/iDroid (native iOS on Android via seccomp + Metal-to-Vulkan) and AVF/KVM VMs: lifts Android's phantom process killer limit, raises vm.max_map_count to 262,144 for large dyld caches, sets fast 500 us schedutil ramp, boosts Mali GPU headroom for 120 FPS Vulkan rendering, and tunes KVM halt-poll latency.",
         caution = "Disabling power-efficient workqueues and raising GPU headroom uses slightly more battery while enabled. Turn it off when you're done running iDroid or VMs.",
     )
+
+    val displayPanel = SettingTip(
+        title = "Display & panel controls",
+        description = "Controls hardware display features exposed by the panel driver (such as High Brightness Mode, OLED Automatic Current Limit power saving, minimum LTPO refresh rate floor, and smooth dimming) plus Android refresh rate and animation scale overrides.",
+        caution = "Forcing High Brightness Mode indoors heats up the OLED panel and accelerates burn-in. Leave HBM on Off unless outdoors.",
+    )
+
+    val ksm = SettingTip(
+        title = "Kernel Samepage Merging (KSM)",
+        description = "Scans memory for identical pages (common in VMs, containers, and multiple browser tabs) and merges them copy-on-write to save physical RAM.",
+        caution = "Scanning too many pages or too frequently wakes CPU cores in the background. Keep sleep_millisecs >= 200 ms on battery.",
+    )
+
+    val uclamp = SettingTip(
+        title = "Scheduler utilization clamping (UCLAMP)",
+        description = "Sets global minimum/maximum CPU capacity hints (0–1024) for tasks. Raising uclamp_min makes UI animations feel snappier at the cost of higher idle power; lowering uclamp_max caps peak boost.",
+        caution = "Keep uclamp_min at 0 and uclamp_max at 1024 for normal daily battery life.",
+    )
+
+    val devfreqBuses = SettingTip(
+        title = "SoC buses & devfreq",
+        description = "Dynamic frequency scaling domains for memory bus (MIF), SoC interconnect (INT), display pipeline (DISP), Edge TPU, and caches. Raising min frequency reduces latency spikes during heavy gaming or camera use.",
+        caution = "Locking memory or interconnect buses high increases idle battery drain and SoC heat.",
+    )
+
+    val kernelMisc = SettingTip(
+        title = "Kernel misc & wakelocks",
+        description = "Additional kernel switches: Dynamic FSync defers flush calls while screen is on, printk controls kernel log verbosity, entropy thresholds tune the RNG pool, and wakeup toggles suppress noisy kernel wakelocks.",
+        caution = "Disabling FSync risks filesystem corruption on sudden reboot or kernel panic. Only disable wakelocks you recognize.",
+    )
+
+    val processMonitor = SettingTip(
+        title = "Process watcher & RAM cleaner",
+        description = "Live per-process CPU, memory (RSS), storage I/O (read/write KB/s), and Pixel Mali GPU usage (per UID). Only samples while this screen is open so it uses zero background battery.",
+    )
 }

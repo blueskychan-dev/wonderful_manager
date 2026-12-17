@@ -14,11 +14,16 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.wonderful.kernelmanager.data.AndroidDisplaySettings
 import org.wonderful.kernelmanager.data.FvTableInfo
 import org.wonderful.kernelmanager.data.KernelFlasher
 import org.wonderful.kernelmanager.data.KernelRepository
 import org.wonderful.kernelmanager.data.KernelZipInspect
 import org.wonderful.kernelmanager.data.LiveSnapshot
+import org.wonderful.kernelmanager.data.MemoryCleanMode
+import org.wonderful.kernelmanager.data.ProcessEntry
+import org.wonderful.kernelmanager.data.ProcessMonitor
+import org.wonderful.kernelmanager.data.ProcessMonitorSnapshot
 import org.wonderful.kernelmanager.data.ProfileImportPreview
 import org.wonderful.kernelmanager.data.ProfileTransfer
 import org.wonderful.kernelmanager.data.SettingsStore
@@ -79,12 +84,21 @@ data class MainUiState(
     /** Revealed on demand only; never persisted. */
     val identifiers: DeviceIdentifiers? = null,
     val identifiersLoading: Boolean = false,
+    /** Android system/global display settings (refresh rate & animation scales). */
+    val androidDisplay: AndroidDisplaySettings = AndroidDisplaySettings(),
+    /** Live process & memory monitor (only polled when Monitor screen is open). */
+    val monitorOpen: Boolean = false,
+    val monitorPaused: Boolean = false,
+    val monitorSnapshot: ProcessMonitorSnapshot = ProcessMonitorSnapshot(),
+    val monitorLoading: Boolean = false,
+    val lastCleanedSummary: String? = null,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val appContext = app.applicationContext
     private val store = SettingsStore(appContext)
     private val repo = KernelRepository(appContext, store)
+    private val processMonitor = ProcessMonitor(appContext)
 
     private val _state = MutableStateFlow(
         MainUiState(
@@ -95,6 +109,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<MainUiState> = _state.asStateFlow()
 
     private var pollJob: Job? = null
+    private var monitorJob: Job? = null
     // Monotonic mutation guard: any in-flight poll that started before a user
     // write is discarded so sliders/switches never snap back to stale values.
     private val mutationGen = AtomicLong(0L)
@@ -110,6 +125,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val rooted = RootShell.probeRoot()
             val hw = HardwareDetector.detect(appContext)
             val snap = runCatching { repo.poll(hw) }.getOrNull()
+            val androidDisp = runCatching { repo.readAndroidDisplaySettings() }.getOrDefault(AndroidDisplaySettings())
             if (mutationGen.get() == gen) {
                 _state.update { prev ->
                     prev.copy(
@@ -117,12 +133,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         hasRoot = rooted,
                         profile = hw,
                         snapshot = snap,
+                        androidDisplay = androidDisp,
                         graphHistory = snap?.let { appendHistory(prev.graphHistory, it) } ?: prev.graphHistory,
                         bootSettings = readBootSettings(),
                     )
                 }
             } else {
-                _state.update { it.copy(loading = false, hasRoot = rooted, profile = hw) }
+                _state.update { it.copy(loading = false, hasRoot = rooted, profile = hw, androidDisplay = androidDisp) }
             }
         }
     }
@@ -163,6 +180,120 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun stopPolling() {
         pollJob?.cancel()
         pollJob = null
+        monitorJob?.cancel()
+        monitorJob = null
+    }
+
+    fun openMonitor() {
+        _state.update { it.copy(monitorOpen = true, monitorPaused = false, monitorLoading = true) }
+        startMonitorPolling()
+    }
+
+    fun closeMonitor() {
+        monitorJob?.cancel()
+        monitorJob = null
+        _state.update { it.copy(monitorOpen = false, monitorLoading = false) }
+    }
+
+    fun toggleMonitorPaused() {
+        val nextPaused = !_state.value.monitorPaused
+        _state.update { it.copy(monitorPaused = nextPaused) }
+        if (nextPaused) {
+            monitorJob?.cancel()
+            monitorJob = null
+        } else if (_state.value.monitorOpen) {
+            startMonitorPolling()
+        }
+    }
+
+    fun refreshMonitorNow() {
+        viewModelScope.launch {
+            val snap = runCatching { processMonitor.sample(_state.value.profile) }.getOrNull() ?: return@launch
+            _state.update { it.copy(monitorSnapshot = snap, monitorLoading = false) }
+        }
+    }
+
+    private fun startMonitorPolling() {
+        monitorJob?.cancel()
+        monitorJob = viewModelScope.launch {
+            while (isActive && _state.value.monitorOpen && !_state.value.monitorPaused) {
+                val snap = runCatching { processMonitor.sample(_state.value.profile) }.getOrNull()
+                if (snap != null) {
+                    _state.update { it.copy(monitorSnapshot = snap, monitorLoading = false) }
+                } else {
+                    _state.update { it.copy(monitorLoading = false) }
+                }
+                delay(2000L)
+            }
+        }
+    }
+
+    fun stopProcess(entry: ProcessEntry) {
+        viewModelScope.launch {
+            val ok = processMonitor.stopProcess(entry)
+            if (ok) {
+                val snap = runCatching { processMonitor.sample(_state.value.profile) }.getOrNull()
+                _state.update {
+                    it.copy(
+                        monitorSnapshot = snap ?: it.monitorSnapshot,
+                        message = "Stopped ${entry.displayName}",
+                    )
+                }
+            } else {
+                _state.update { it.copy(message = "Couldn't stop ${entry.displayName}") }
+            }
+        }
+    }
+
+    fun cleanMemory(mode: MemoryCleanMode) {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val res = repo.cleanMemory(mode)
+            pollOnce()
+            val monSnap = if (_state.value.monitorOpen) {
+                runCatching { processMonitor.sample(_state.value.profile) }.getOrNull()
+            } else null
+            val summary = if (res.ok) {
+                if (res.freedMb > 0L) "Freed ${res.freedMb} MB · ${res.availAfterMb} MB available"
+                else "${mode.label} complete · ${res.availAfterMb} MB available"
+            } else {
+                "${mode.label} failed (check root)"
+            }
+            _state.update {
+                it.copy(
+                    busy = false,
+                    monitorSnapshot = monSnap ?: it.monitorSnapshot,
+                    lastCleanedSummary = if (res.ok) summary else it.lastCleanedSummary,
+                    message = summary,
+                )
+            }
+        }
+    }
+
+    fun runFstrim() {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val (ok, msg) = repo.runFstrim()
+            _state.update {
+                it.copy(
+                    busy = false,
+                    message = if (ok) "TRIM: $msg" else "TRIM failed: $msg",
+                )
+            }
+        }
+    }
+
+    fun applyAndroidSetting(namespace: String, key: String, value: String?, label: String) {
+        viewModelScope.launch {
+            val ok = repo.setAndroidSetting(namespace, key, value)
+            val refreshed = runCatching { repo.readAndroidDisplaySettings() }.getOrDefault(_state.value.androidDisplay)
+            _state.update {
+                it.copy(
+                    androidDisplay = refreshed,
+                    message = if (ok) "Updated $label" else "Failed to update $label (check root)",
+                )
+            }
+        }
     }
 
     fun consumeMessage() {
@@ -176,13 +307,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun applySysfs(path: String, value: String, label: String? = null, persist: Boolean = true) {
         viewModelScope.launch {
-            mutationGen.incrementAndGet()
-            val ok = repo.applySysfs(path, value, persist)
-            pollOnce()
+            val gen = mutationGen.incrementAndGet()
+            val (ok, readBack) = repo.applySysfs(path, value, persist)
+            pollOnce(gen)
+            val expectedNum = value.trim().toLongOrNull()
+            val actualNum = readBack?.trim()?.toLongOrNull()
+            val mismatch = ok && expectedNum != null && actualNum != null && expectedNum != actualNum
+            val msg = when {
+                !ok -> "Failed to write ${label ?: path}"
+                mismatch -> "${label ?: path} stayed at $actualNum (rejected or clamped)"
+                label != null -> "$label = ${readBack?.takeIf { it.isNotBlank() && it.length <= 24 } ?: value}"
+                else -> null
+            }
             _state.update {
                 it.copy(
                     bootSettings = readBootSettings(),
-                    message = if (ok) label?.let { l -> "Updated $l" } else "Failed to write $path",
+                    message = msg ?: it.message,
                 )
             }
         }
@@ -565,11 +705,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(message = msg) }
     }
 
-    private suspend fun pollOnce() {
+    private suspend fun pollOnce(expectedGen: Long = mutationGen.get()) {
         val hw = _state.value.profile ?: return
-        val gen = mutationGen.get()
         val snap = runCatching { repo.poll(hw) }.getOrNull() ?: return
-        if (mutationGen.get() != gen) return
+        if (mutationGen.get() != expectedGen) return
         _state.update { prev ->
             prev.copy(
                 snapshot = snap,

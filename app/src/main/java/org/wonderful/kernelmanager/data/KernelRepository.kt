@@ -9,6 +9,7 @@ import android.os.SystemClock
 import org.wonderful.kernelmanager.hardware.GpuBackend
 import org.wonderful.kernelmanager.hardware.HardwareProfile
 import org.wonderful.kernelmanager.root.RootShell
+import org.wonderful.kernelmanager.root.WonderfulCtl
 import kotlin.math.abs
 
 data class ClusterLiveState(
@@ -18,6 +19,8 @@ data class ClusterLiveState(
     val maxKhz: Long,
     val governor: String,
     val schedutilRateLimitUs: Long?,
+    val schedutilUpRateLimitUs: Long? = null,
+    val schedutilDownRateLimitUs: Long? = null,
 )
 
 data class GpuLiveState(
@@ -28,6 +31,56 @@ data class GpuLiveState(
     val utilizationPct: Int?,
     val headroom: Int?,
     val powerPolicy: String?,
+    val availablePowerPolicies: List<String> = emptyList(),
+    val historyDepth: Int? = null,
+)
+
+data class DevfreqBusLiveState(
+    val name: String,
+    val curFreqHz: Long,
+    val minFreqHz: Long,
+    val maxFreqHz: Long,
+    val governor: String?,
+)
+
+data class DisplayLiveState(
+    val refreshRateHz: Int? = null,
+    val minVrefreshHz: Int? = null,
+    val hbmMode: Int? = null,
+    val dimmingOn: Boolean? = null,
+    val aclMode: Int? = null,
+    val cabcMode: Int? = null,
+    val kcalEnabled: Boolean? = null,
+    val kcalR: Int? = null,
+    val kcalG: Int? = null,
+    val kcalB: Int? = null,
+    val kcalSat: Int? = null,
+    val kcalCont: Int? = null,
+    val kcalVal: Int? = null,
+    val kcalHue: Int? = null,
+    val mdnieMode: Int? = null,
+    val mdnieScenario: Int? = null,
+)
+
+data class AndroidDisplaySettings(
+    val minRefreshRate: Float? = null,
+    val peakRefreshRate: Float? = null,
+    val windowAnimScale: Float? = null,
+    val transitionAnimScale: Float? = null,
+    val animatorDurationScale: Float? = null,
+)
+
+enum class MemoryCleanMode(val label: String) {
+    DROP_CACHES("Drop caches"),
+    COMPACT("Compact RAM"),
+    TRIM_BG_APPS("Trim background apps"),
+    FULL("Full clean"),
+}
+
+data class MemoryCleanResult(
+    val ok: Boolean,
+    val freedMb: Long,
+    val availAfterMb: Long,
 )
 
 data class BatteryLiveState(
@@ -117,6 +170,23 @@ data class SystemLiveState(
     val powerEfficientWq: Boolean?,
     val selinuxEnforcing: Boolean?,
     val entropyAvail: Int?,
+    val uclampMin: Int? = null,
+    val uclampMax: Int? = null,
+    val schedAutogroup: Boolean? = null,
+    val schedChildRunsFirst: Boolean? = null,
+    val exynosHotplug: Boolean? = null,
+    val exynosCstate: Boolean? = null,
+    val ksmRun: Int? = null,
+    val ksmPagesToScan: Int? = null,
+    val ksmSleepMs: Int? = null,
+    val ksmPagesSharing: Long? = null,
+    val ksmPagesShared: Long? = null,
+    val wbtLatUsec: Int? = null,
+    val fsyncEnabled: Boolean? = null,
+    val printkLevel: Int? = null,
+    val entropyReadThresh: Int? = null,
+    val entropyWriteThresh: Int? = null,
+    val wakelockStates: Map<String, Boolean> = emptyMap(),
 )
 
 data class LiveSnapshot(
@@ -128,6 +198,8 @@ data class LiveSnapshot(
     val voltageMarginsUv: Map<String, Int>,
     val leds: Map<String, LedLiveState>,
     val system: SystemLiveState,
+    val display: DisplayLiveState = DisplayLiveState(),
+    val devfreqBuses: List<DevfreqBusLiveState> = emptyList(),
     val ramUsedMb: Long,
     val ramTotalMb: Long,
     val ramCachedMb: Long,
@@ -136,6 +208,8 @@ data class LiveSnapshot(
     val cpuUsagePct: Float,
     val gpuUsagePct: Float,
     val ioThroughputMbSec: Float,
+    val ioReadMbSec: Float = 0f,
+    val ioWriteMbSec: Float = 0f,
 )
 
 enum class TuningProfile(val title: String, val subtitle: String) {
@@ -151,7 +225,8 @@ class KernelRepository(
 ) {
     private var prevCpuTotal: Long = -1L
     private var prevCpuIdle: Long = -1L
-    private var prevIoSectors: Long = -1L
+    private var prevIoReadSectors: Long = -1L
+    private var prevIoWriteSectors: Long = -1L
     private var prevIoTimestampMs: Long = -1L
 
     /**
@@ -168,6 +243,8 @@ class KernelRepository(
             paths += "${c.basePath}/scaling_max_freq"
             paths += "${c.basePath}/scaling_governor"
             paths += "${c.basePath}/schedutil/rate_limit_us"
+            paths += "${c.basePath}/schedutil/up_rate_limit_us"
+            paths += "${c.basePath}/schedutil/down_rate_limit_us"
         }
 
         when (profile.gpu.backend) {
@@ -179,6 +256,7 @@ class KernelRepository(
                 paths += "$g/governor"
                 paths += "$g/utilization"
                 if (profile.gpu.hasHeadroom) paths += "$g/capacity_headroom"
+                if (profile.gpu.hasHistoryDepth) paths += "$g/capacity_history_depth"
                 if (profile.gpu.hasPowerPolicy) paths += "$g/power_policy"
             }
             GpuBackend.EXYNOS_MALI -> {
@@ -193,8 +271,13 @@ class KernelRepository(
             GpuBackend.NONE -> Unit
         }
 
+        var usesSupercallVolt = false
         for (d in profile.voltage.domains) {
-            paths += d.marginPath
+            if (WonderfulCtl.isSupercallVoltPath(d.marginPath)) {
+                usesSupercallVolt = true
+            } else {
+                paths += d.marginPath
+            }
         }
 
         for (led in profile.leds) {
@@ -280,6 +363,62 @@ class KernelRepository(
             paths += "$ufs/clkscale_enable"
             paths += "$ufs/clkgate_enable"
         }
+        val misc = profile.miscControl
+        if (misc.hasWbtLat && profile.blockDevice != null) {
+            paths += "/sys/block/${profile.blockDevice}/queue/wbt_lat_usec"
+        }
+        if (misc.hasUclamp) {
+            paths += "/proc/sys/kernel/sched_util_clamp_min"
+            paths += "/proc/sys/kernel/sched_util_clamp_max"
+        }
+        if (misc.hasSchedAutogroup) paths += "/proc/sys/kernel/sched_autogroup_enabled"
+        if (misc.hasSchedChildRunsFirst) paths += "/proc/sys/kernel/sched_child_runs_first"
+        if (profile.hasExynosHotplug) paths += "/sys/power/cpuhotplug/enabled"
+        if (profile.hasExynosCstate) paths += "/sys/power/cstate_control"
+        if (misc.hasKsm) {
+            paths += "/sys/kernel/mm/ksm/run"
+            paths += "/sys/kernel/mm/ksm/pages_to_scan"
+            paths += "/sys/kernel/mm/ksm/sleep_millisecs"
+            paths += "/sys/kernel/mm/ksm/pages_sharing"
+            paths += "/sys/kernel/mm/ksm/pages_shared"
+        }
+        misc.fsyncPath?.let { paths += it }
+        if (misc.hasPrintk) paths += "/proc/sys/kernel/printk"
+        if (misc.hasEntropyThresholds) {
+            paths += "/proc/sys/kernel/random/read_wakeup_threshold"
+            paths += "/proc/sys/kernel/random/write_wakeup_threshold"
+        }
+        for ((_, wp) in misc.wakelockParams) paths += wp
+
+        val dc = profile.displayControl
+        dc.backlightDir?.let { bl ->
+            if (dc.hasHbmMode) paths += "$bl/hbm_mode"
+            if (dc.hasDimmingOn) paths += "$bl/dimming_on"
+            if (dc.hasAclMode) paths += "$bl/acl_mode"
+            if (dc.hasCabcMode) paths += "$bl/cabc_mode"
+        }
+        dc.panelDir?.let { pdir ->
+            if (dc.hasRefreshRate) paths += "$pdir/refresh_rate"
+            if (dc.hasMinVrefresh) paths += "$pdir/min_vrefresh"
+        }
+        dc.kcalDir?.let { k ->
+            paths += "$k/kcal_enable"
+            paths += "$k/kcal"
+            paths += "$k/kcal_sat"
+            paths += "$k/kcal_cont"
+            paths += "$k/kcal_val"
+            paths += "$k/kcal_hue"
+        }
+        dc.mdnieDir?.let { m ->
+            paths += "$m/mode"
+            paths += "$m/scenario"
+        }
+        for (bus in profile.devfreqBuses) {
+            paths += "${bus.basePath}/cur_freq"
+            paths += "${bus.basePath}/min_freq"
+            paths += "${bus.basePath}/max_freq"
+            paths += "${bus.basePath}/governor"
+        }
 
         // Single round-trip; only /proc/meminfo needs cat (first line of /proc/stat is aggregate `cpu `!).
         val data = RootShell.readFiles(paths, multilinePaths = setOf("/proc/meminfo"))
@@ -292,12 +431,15 @@ class KernelRepository(
                 maxKhz = data["${c.basePath}/scaling_max_freq"]?.toLongOrNull() ?: 0L,
                 governor = data["${c.basePath}/scaling_governor"] ?: "unknown",
                 schedutilRateLimitUs = data["${c.basePath}/schedutil/rate_limit_us"]?.toLongOrNull(),
+                schedutilUpRateLimitUs = data["${c.basePath}/schedutil/up_rate_limit_us"]?.toLongOrNull(),
+                schedutilDownRateLimitUs = data["${c.basePath}/schedutil/down_rate_limit_us"]?.toLongOrNull(),
             )
         }
 
         val gpuState = when (profile.gpu.backend) {
             GpuBackend.PIXEL_MALI -> {
                 val g = profile.gpu.basePath
+                val (polCur, polAvail) = parseBracketSelection(data["$g/power_policy"])
                 GpuLiveState(
                     curKhz = data["$g/cur_freq"]?.toLongOrNull() ?: 0L,
                     minKhz = data["$g/scaling_min_freq"]?.toLongOrNull() ?: 0L,
@@ -305,11 +447,14 @@ class KernelRepository(
                     governor = data["$g/governor"] ?: "unknown",
                     utilizationPct = data["$g/utilization"]?.toIntOrNull(),
                     headroom = data["$g/capacity_headroom"]?.toIntOrNull(),
-                    powerPolicy = parseBracketSelection(data["$g/power_policy"]).first,
+                    powerPolicy = polCur,
+                    availablePowerPolicies = polAvail,
+                    historyDepth = data["$g/capacity_history_depth"]?.toIntOrNull(),
                 )
             }
             GpuBackend.EXYNOS_MALI -> {
                 val g = profile.gpu.basePath
+                val (polCur, polAvail) = parseBracketSelection(data["$g/power_policy"])
                 GpuLiveState(
                     curKhz = data["$g/clock"]?.toLongOrNull() ?: 0L,
                     minKhz = data["$g/min_clock"]?.toLongOrNull() ?: 0L,
@@ -317,15 +462,23 @@ class KernelRepository(
                     governor = data["$g/dvfs_governor"] ?: "unknown",
                     utilizationPct = data["$g/utilization"]?.toIntOrNull(),
                     headroom = null,
-                    powerPolicy = parseBracketSelection(data["$g/power_policy"]).first,
+                    powerPolicy = polCur,
+                    availablePowerPolicies = polAvail,
                 )
             }
             GpuBackend.NONE -> null
         }
 
         val margins = LinkedHashMap<String, Int>()
-        for (d in profile.voltage.domains) {
-            margins[d.id] = data[d.marginPath]?.toIntOrNull() ?: 0
+        if (usesSupercallVolt) {
+            val scMargins = WonderfulCtl.getAllVoltageMargins()
+            for (d in profile.voltage.domains) {
+                margins[d.id] = scMargins[d.id] ?: 0
+            }
+        } else {
+            for (d in profile.voltage.domains) {
+                margins[d.id] = data[d.marginPath]?.toIntOrNull() ?: 0
+            }
         }
 
         val ledStates = LinkedHashMap<String, LedLiveState>()
@@ -419,7 +572,56 @@ class KernelRepository(
             powerEfficientWq = wqOn,
             selinuxEnforcing = parseBool01(data["/sys/fs/selinux/enforce"]),
             entropyAvail = data["/proc/sys/kernel/random/entropy_avail"]?.toIntOrNull(),
+            uclampMin = data["/proc/sys/kernel/sched_util_clamp_min"]?.toIntOrNull(),
+            uclampMax = data["/proc/sys/kernel/sched_util_clamp_max"]?.toIntOrNull(),
+            schedAutogroup = parseBool01(data["/proc/sys/kernel/sched_autogroup_enabled"]),
+            schedChildRunsFirst = parseBool01(data["/proc/sys/kernel/sched_child_runs_first"]),
+            exynosHotplug = parseBool01(data["/sys/power/cpuhotplug/enabled"]),
+            exynosCstate = parseBool01(data["/sys/power/cstate_control"]),
+            ksmRun = data["/sys/kernel/mm/ksm/run"]?.toIntOrNull(),
+            ksmPagesToScan = data["/sys/kernel/mm/ksm/pages_to_scan"]?.toIntOrNull(),
+            ksmSleepMs = data["/sys/kernel/mm/ksm/sleep_millisecs"]?.toIntOrNull(),
+            ksmPagesSharing = data["/sys/kernel/mm/ksm/pages_sharing"]?.toLongOrNull(),
+            ksmPagesShared = data["/sys/kernel/mm/ksm/pages_shared"]?.toLongOrNull(),
+            wbtLatUsec = bdev?.let { data["/sys/block/$it/queue/wbt_lat_usec"]?.toIntOrNull() },
+            fsyncEnabled = misc.fsyncPath?.let { parseBool01(data[it]) },
+            printkLevel = data["/proc/sys/kernel/printk"]?.trim()?.split(Regex("\\s+"))?.firstOrNull()?.toIntOrNull(),
+            entropyReadThresh = data["/proc/sys/kernel/random/read_wakeup_threshold"]?.toIntOrNull(),
+            entropyWriteThresh = data["/proc/sys/kernel/random/write_wakeup_threshold"]?.toIntOrNull(),
+            wakelockStates = misc.wakelockParams.mapNotNull { (_, wp) ->
+                parseBool01(data[wp])?.let { wp to it }
+            }.toMap(),
         )
+
+        val kcalParts = dc.kcalDir?.let { data["$it/kcal"]?.trim()?.split(Regex("\\s+"))?.mapNotNull { n -> n.toIntOrNull() } }
+        val displayState = DisplayLiveState(
+            refreshRateHz = dc.panelDir?.let { data["$it/refresh_rate"]?.toIntOrNull() },
+            minVrefreshHz = dc.panelDir?.let { data["$it/min_vrefresh"]?.toIntOrNull() },
+            hbmMode = dc.backlightDir?.let { data["$it/hbm_mode"]?.toIntOrNull() },
+            dimmingOn = dc.backlightDir?.let { parseBool01(data["$it/dimming_on"]) },
+            aclMode = dc.backlightDir?.let { data["$it/acl_mode"]?.toIntOrNull() },
+            cabcMode = dc.backlightDir?.let { data["$it/cabc_mode"]?.toIntOrNull() },
+            kcalEnabled = dc.kcalDir?.let { parseBool01(data["$it/kcal_enable"]) },
+            kcalR = kcalParts?.getOrNull(0),
+            kcalG = kcalParts?.getOrNull(1),
+            kcalB = kcalParts?.getOrNull(2),
+            kcalSat = dc.kcalDir?.let { data["$it/kcal_sat"]?.toIntOrNull() },
+            kcalCont = dc.kcalDir?.let { data["$it/kcal_cont"]?.toIntOrNull() },
+            kcalVal = dc.kcalDir?.let { data["$it/kcal_val"]?.toIntOrNull() },
+            kcalHue = dc.kcalDir?.let { data["$it/kcal_hue"]?.toIntOrNull() },
+            mdnieMode = dc.mdnieDir?.let { data["$it/mode"]?.trim()?.substringBefore(' ')?.toIntOrNull() },
+            mdnieScenario = dc.mdnieDir?.let { data["$it/scenario"]?.trim()?.substringBefore(' ')?.toIntOrNull() },
+        )
+
+        val devfreqStates = profile.devfreqBuses.map { bus ->
+            DevfreqBusLiveState(
+                name = bus.name,
+                curFreqHz = data["${bus.basePath}/cur_freq"]?.toLongOrNull() ?: 0L,
+                minFreqHz = data["${bus.basePath}/min_freq"]?.toLongOrNull() ?: 0L,
+                maxFreqHz = data["${bus.basePath}/max_freq"]?.toLongOrNull() ?: 0L,
+                governor = data["${bus.basePath}/governor"]?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        }
 
         val mem = readRamBreakdown(data["/proc/meminfo"])
         val loadAvg = data["/proc/loadavg"]?.split(Regex("\\s+"))?.take(3)?.joinToString(" / ")
@@ -430,7 +632,7 @@ class KernelRepository(
                 val max = profile.gpu.availableFreqsKhz.lastOrNull()?.coerceAtLeast(1L) ?: 1L
                 ((g.curKhz.toFloat() / max.toFloat()) * 100f).coerceIn(0f, 100f)
             } ?: 0f
-        val ioMbSec = bdev?.let { computeIoMbSec(data["/sys/block/$it/stat"]) } ?: 0f
+        val (ioReadMb, ioWriteMb) = bdev?.let { computeIoMbSec(data["/sys/block/$it/stat"]) } ?: (0f to 0f)
 
         return LiveSnapshot(
             clusters = clusterStates,
@@ -441,6 +643,8 @@ class KernelRepository(
             voltageMarginsUv = margins,
             leds = ledStates,
             system = system,
+            display = displayState,
+            devfreqBuses = devfreqStates,
             ramUsedMb = mem.usedMb,
             ramTotalMb = mem.totalMb,
             ramCachedMb = mem.cachedMb,
@@ -448,7 +652,9 @@ class KernelRepository(
             loadAvg = loadAvg,
             cpuUsagePct = cpuPct,
             gpuUsagePct = gpuPct,
-            ioThroughputMbSec = ioMbSec,
+            ioThroughputMbSec = ioReadMb + ioWriteMb,
+            ioReadMbSec = ioReadMb,
+            ioWriteMbSec = ioWriteMb,
         )
     }
 
@@ -491,20 +697,24 @@ class KernelRepository(
         return 0f
     }
 
-    private fun computeIoMbSec(blockStat: String?): Float {
-        if (blockStat.isNullOrBlank()) return 0f
+    private fun computeIoMbSec(blockStat: String?): Pair<Float, Float> {
+        if (blockStat.isNullOrBlank()) return 0f to 0f
         val cols = blockStat.trim().split(Regex("\\s+")).mapNotNull { it.toLongOrNull() }
-        if (cols.size < 7) return 0f
-        val sectors = cols[2] + cols[6]
+        if (cols.size < 7) return 0f to 0f
+        val readSec = cols[2]
+        val writeSec = cols[6]
         val now = SystemClock.elapsedRealtime()
-        val prevSec = prevIoSectors
+        val prevR = prevIoReadSectors
+        val prevW = prevIoWriteSectors
         val prevTs = prevIoTimestampMs
-        prevIoSectors = sectors
+        prevIoReadSectors = readSec
+        prevIoWriteSectors = writeSec
         prevIoTimestampMs = now
-        if (prevSec < 0L || prevTs < 0L || now <= prevTs || sectors < prevSec) return 0f
-        val deltaBytes = (sectors - prevSec) * 512.0
+        if (prevR < 0L || prevW < 0L || prevTs < 0L || now <= prevTs) return 0f to 0f
         val deltaSec = (now - prevTs) / 1000.0
-        return (deltaBytes / (1024.0 * 1024.0) / deltaSec).toFloat().coerceAtLeast(0f)
+        val readMb = (((readSec - prevR).coerceAtLeast(0L) * 512.0) / (1024.0 * 1024.0) / deltaSec).toFloat()
+        val writeMb = (((writeSec - prevW).coerceAtLeast(0L) * 512.0) / (1024.0 * 1024.0) / deltaSec).toFloat()
+        return readMb.coerceAtLeast(0f) to writeMb.coerceAtLeast(0f)
     }
 
     private fun buildBatteryState(profile: HardwareProfile, data: Map<String, String>): BatteryLiveState {
@@ -623,7 +833,11 @@ class KernelRepository(
     }
 
     suspend fun readFvTable(domainId: String, fvTablePath: String): FvTableInfo? {
-        val text = RootShell.readFile(fvTablePath) ?: return null
+        val text = if (WonderfulCtl.isSupercallFvPath(fvTablePath)) {
+            WonderfulCtl.readFvTable(WonderfulCtl.domainFromFvPath(fvTablePath))
+        } else {
+            RootShell.readFile(fvTablePath)
+        } ?: return null
         val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
         if (lines.isEmpty()) return null
 
@@ -651,12 +865,12 @@ class KernelRepository(
         return FvTableInfo(domainId, minKhz, maxKhz, marginUv, rows)
     }
 
-    suspend fun applySysfs(path: String, value: String, persist: Boolean = true): Boolean {
-        val ok = RootShell.writeFile(path, value)
+    suspend fun applySysfs(path: String, value: String, persist: Boolean = true): Pair<Boolean, String?> {
+        val (ok, readBack) = RootShell.writeAndReadFile(path, value)
         if (ok && persist) {
             store.saveSysfsTweak(path, value)
         }
-        return ok
+        return ok to readBack
     }
 
     /**
@@ -665,8 +879,12 @@ class KernelRepository(
      */
     suspend fun applyVoltageMarginFast(path: String, uv: Int, stepUv: Int = 6250): Pair<Boolean, Int> {
         val snapped = if (uv == 0) 0 else (uv / stepUv) * stepUv
-        val (ok, readBack) = RootShell.writeAndReadFile(path, snapped.toString())
-        val actual = readBack?.toIntOrNull() ?: snapped
+        val (ok, actual) = if (WonderfulCtl.isSupercallVoltPath(path)) {
+            WonderfulCtl.setVoltageMargin(WonderfulCtl.domainFromVoltPath(path), snapped)
+        } else {
+            val (wOk, readBack) = RootShell.writeAndReadFile(path, snapped.toString())
+            wOk to (readBack?.toIntOrNull() ?: snapped)
+        }
         if (ok) {
             store.saveVoltageMargin(path, actual)
         }
@@ -676,26 +894,36 @@ class KernelRepository(
     suspend fun applyVoltagePreset(profile: HardwareProfile, targetUv: Int): Pair<Boolean, Map<String, Int>> {
         val step = profile.voltage.stepUv
         val snapped = if (targetUv == 0) 0 else (targetUv / step) * step
-        val sb = StringBuilder()
         val targetDomains = profile.voltage.domains.filter { it.id in setOf("lit", "mid", "big", "dsu", "g3d", "g3dl2") }
         val domains = if (targetUv == 0) profile.voltage.domains else targetDomains
-        for (d in domains) {
-            val qPath = RootShell.shellQuote(d.marginPath)
-            val writeExpr = if (snapped < 0) "printf '%s' '$snapped' > $qPath" else "echo '$snapped' > $qPath"
-            sb.append("($writeExpr) 2>/dev/null || true\n")
-        }
-        val ok = RootShell.exec(sb.toString()).ok
+        var allOk = true
         val updated = LinkedHashMap<String, Int>()
+        val usesSupercall = domains.any { WonderfulCtl.isSupercallVoltPath(it.marginPath) }
+        if (usesSupercall) {
+            for (d in domains) {
+                val (ok, actual) = WonderfulCtl.setVoltageMargin(d.id, snapped)
+                if (!ok) allOk = false
+                updated[d.id] = actual
+            }
+        } else {
+            val sb = StringBuilder()
+            for (d in domains) {
+                val qPath = RootShell.shellQuote(d.marginPath)
+                val writeExpr = if (snapped < 0) "printf '%s' '$snapped' > $qPath" else "echo '$snapped' > $qPath"
+                sb.append("($writeExpr) 2>/dev/null || true\n")
+            }
+            allOk = RootShell.exec(sb.toString()).ok
+            for (d in domains) updated[d.id] = snapped
+        }
         if (targetUv == 0) {
             store.clearVoltageMargins()
             for (d in profile.voltage.domains) updated[d.id] = 0
         } else {
             for (d in domains) {
-                store.saveVoltageMargin(d.marginPath, snapped)
-                updated[d.id] = snapped
+                store.saveVoltageMargin(d.marginPath, updated[d.id] ?: snapped)
             }
         }
-        return ok to updated
+        return allOk to updated
     }
 
     suspend fun resetAllVoltageMargins(profile: HardwareProfile): Boolean {
@@ -716,7 +944,7 @@ class KernelRepository(
             cmds.appendLine("device_config set_sync_disabled_for_tests persistent 2>/dev/null || true")
             cmds.appendLine("device_config put activity_manager max_phantom_processes 2147483647 2>/dev/null || true")
             cmds.appendLine("settings put global settings_enable_monitor_phantom_procs false 2>/dev/null || true")
-            cmds.appendLine("echo 262144 > /proc/sys/vm/max_map_count 2>/dev/null || true")
+            cmds.appendLine("echo 262144 > /proc/sys/vm/max_map_count 2>/dev/null || sysctl -w vm.max_map_count=262144 >/dev/null 2>&1 || true")
             cmds.appendLine("echo 0 > /proc/sys/vm/page-cluster 2>/dev/null || true")
             if (profile.hasPowerEfficientWq) {
                 cmds.appendLine("echo N > /sys/module/workqueue/parameters/power_efficient 2>/dev/null || true")
@@ -728,13 +956,13 @@ class KernelRepository(
                 cmds.appendLine("echo 2500 > ${RootShell.shellQuote("${profile.gpu.basePath}/capacity_headroom")} 2>/dev/null || true")
             }
             if (profile.features.virtualization.hasKvmHaltPoll) {
-                cmds.appendLine("echo 200000 > /sys/module/kvm/parameters/halt_poll_ns 2>/dev/null || true")
+                cmds.appendLine("echo 500000 > /sys/module/kvm/parameters/halt_poll_ns 2>/dev/null || true")
             }
         } else {
             cmds.appendLine("device_config set_sync_disabled_for_tests none 2>/dev/null || true")
             cmds.appendLine("device_config delete activity_manager max_phantom_processes 2>/dev/null || true")
             cmds.appendLine("settings put global settings_enable_monitor_phantom_procs true 2>/dev/null || true")
-            cmds.appendLine("echo 65530 > /proc/sys/vm/max_map_count 2>/dev/null || true")
+            cmds.appendLine("echo 65530 > /proc/sys/vm/max_map_count 2>/dev/null || sysctl -w vm.max_map_count=65530 >/dev/null 2>&1 || true")
             if (profile.hasPowerEfficientWq) {
                 cmds.appendLine("echo Y > /sys/module/workqueue/parameters/power_efficient 2>/dev/null || true")
             }
@@ -796,6 +1024,59 @@ class KernelRepository(
         return RootShell.exec("sync && echo 3 > /proc/sys/vm/drop_caches").ok
     }
 
+    suspend fun cleanMemory(mode: MemoryCleanMode): MemoryCleanResult {
+        val before = readRamBreakdown(RootShell.readFile("/proc/meminfo")).availMb
+        val cmd = when (mode) {
+            MemoryCleanMode.DROP_CACHES -> "sync && echo 3 > /proc/sys/vm/drop_caches"
+            MemoryCleanMode.COMPACT -> "echo 1 > /proc/sys/vm/compact_memory"
+            MemoryCleanMode.TRIM_BG_APPS -> "am kill-all"
+            MemoryCleanMode.FULL -> "am kill-all 2>/dev/null || true; sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true; echo 1 > /proc/sys/vm/compact_memory 2>/dev/null || true"
+        }
+        val ok = RootShell.exec(cmd).ok
+        val after = readRamBreakdown(RootShell.readFile("/proc/meminfo")).availMb
+        return MemoryCleanResult(ok = ok, freedMb = (after - before).coerceAtLeast(0L), availAfterMb = after)
+    }
+
+    suspend fun runFstrim(): Pair<Boolean, String> {
+        val res = RootShell.exec("fstrim -v /data 2>&1 || sm fstrim 2>&1")
+        val msg = res.stdout.lineSequence().firstOrNull { it.isNotBlank() } ?: if (res.ok) "TRIM complete" else "TRIM failed"
+        return res.ok to msg
+    }
+
+    suspend fun readAndroidDisplaySettings(): AndroidDisplaySettings {
+        if (!RootShell.isRootAvailable) return AndroidDisplaySettings()
+        val out = RootShell.exec(
+            """
+            echo "MIN_RR=$(settings get system min_refresh_rate 2>/dev/null)"
+            echo "PEAK_RR=$(settings get system peak_refresh_rate 2>/dev/null)"
+            echo "WIN=$(settings get global window_animation_scale 2>/dev/null)"
+            echo "TRANS=$(settings get global transition_animation_scale 2>/dev/null)"
+            echo "ANIM=$(settings get global animator_duration_scale 2>/dev/null)"
+            """.trimIndent()
+        ).stdout
+        val kv = out.lineSequence().mapNotNull { l ->
+            val i = l.indexOf('=')
+            if (i > 0) l.substring(0, i) to l.substring(i + 1).trim() else null
+        }.toMap()
+        fun String?.asFloat(): Float? = this?.takeIf { it.isNotBlank() && it != "null" }?.toFloatOrNull()
+        return AndroidDisplaySettings(
+            minRefreshRate = kv["MIN_RR"].asFloat(),
+            peakRefreshRate = kv["PEAK_RR"].asFloat(),
+            windowAnimScale = kv["WIN"].asFloat(),
+            transitionAnimScale = kv["TRANS"].asFloat(),
+            animatorDurationScale = kv["ANIM"].asFloat(),
+        )
+    }
+
+    suspend fun setAndroidSetting(namespace: String, key: String, value: String?): Boolean {
+        val cmd = if (value == null) {
+            "settings delete ${RootShell.shellQuote(namespace)} ${RootShell.shellQuote(key)}"
+        } else {
+            "settings put ${RootShell.shellQuote(namespace)} ${RootShell.shellQuote(key)} ${RootShell.shellQuote(value)}"
+        }
+        return RootShell.exec(cmd).ok
+    }
+
     suspend fun setSelinuxEnforcing(enforcing: Boolean): Boolean {
         val v = if (enforcing) "1" else "0"
         return RootShell.exec("setenforce $v").ok
@@ -819,10 +1100,18 @@ class KernelRepository(
                 if (RootShell.writeFile(path, value)) applied++ else failed++
             }
         }
+        val supercallReady = applyNow && RootShell.isRootAvailable && WonderfulCtl.ping()
         for ((path, uv) in preview.voltageMargins) {
             store.saveVoltageMargin(path, uv)
             if (applyNow && RootShell.isRootAvailable) {
-                if (RootShell.writeFile(path, uv.toString())) applied++ else failed++
+                val ok = when {
+                    WonderfulCtl.isSupercallVoltPath(path) ->
+                        WonderfulCtl.setVoltageMargin(WonderfulCtl.domainFromVoltPath(path), uv).first
+                    supercallReady && path.startsWith("/sys/kernel/wonderful/volt_margin/") ->
+                        WonderfulCtl.setVoltageMargin(path.removePrefix("/sys/kernel/wonderful/volt_margin/"), uv).first
+                    else -> RootShell.writeFile(path, uv.toString())
+                }
+                if (ok) applied++ else failed++
             }
         }
         if (applyNow && RootShell.isRootAvailable && preview.zramSizeMb >= 0) {

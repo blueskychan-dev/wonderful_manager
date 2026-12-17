@@ -1,6 +1,7 @@
 package org.wonderful.kernelmanager.hardware
 
 import org.wonderful.kernelmanager.root.RootShell
+import org.wonderful.kernelmanager.root.WonderfulCtl
 
 /**
  * Release channel of a Wonderful Kernel build.
@@ -56,9 +57,9 @@ data class WonderfulBuildInfo(
 
     companion object {
         val SOURCES = listOf(
+            "/data/adb/wonderful/build_info",
             "/sys/kernel/wonderful/build_info",
             "/proc/wonderful/build_info",
-            "/data/adb/wonderful/build_info",
         )
 
         private val KNOWN = setOf(
@@ -95,6 +96,9 @@ data class WonderfulBuildInfo(
         }
 
         suspend fun read(): WonderfulBuildInfo? {
+            WonderfulCtl.readBuildInfo()?.let { raw ->
+                parse(raw, "kernel supercall (root-only)")?.let { return it }
+            }
             for (path in SOURCES) {
                 val raw = RootShell.readFile(path)?.takeIf { it.isNotBlank() } ?: continue
                 parse(raw, path)?.let { return it }

@@ -7,9 +7,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,12 +20,13 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import org.wonderful.kernelmanager.hardware.GpuBackend
 import org.wonderful.kernelmanager.ui.MainUiState
 import org.wonderful.kernelmanager.ui.components.ChipSelector
 import org.wonderful.kernelmanager.ui.components.DropdownSelectorRow
+import org.wonderful.kernelmanager.ui.components.ExpandableSectionCard
 import org.wonderful.kernelmanager.ui.components.SectionHeader
 import org.wonderful.kernelmanager.ui.components.SettingTips
 import org.wonderful.kernelmanager.ui.components.SliderSettingRow
@@ -136,30 +139,147 @@ fun ComputeScreen(
                             },
                         )
                     }
+
+                    live?.schedutilUpRateLimitUs?.let { rate ->
+                        var upVal by remember(rate) { mutableFloatStateOf(rate.toFloat().coerceIn(0f, 10000f)) }
+                        SliderSettingRow(
+                            title = "schedutil up rate limit",
+                            valueLabel = "${upVal.roundToInt()} us",
+                            value = upVal,
+                            valueRange = 0f..10000f,
+                            steps = 19,
+                            enabled = state.hasRoot,
+                            onValueChange = { upVal = (it / 500f).roundToInt() * 500f },
+                            onValueChangeFinished = {
+                                onApplySysfs("${spec.basePath}/schedutil/up_rate_limit_us", upVal.roundToInt().toString(), "${spec.label} up rate")
+                            },
+                        )
+                    }
+
+                    live?.schedutilDownRateLimitUs?.let { rate ->
+                        var downVal by remember(rate) { mutableFloatStateOf(rate.toFloat().coerceIn(0f, 20000f)) }
+                        SliderSettingRow(
+                            title = "schedutil down rate limit",
+                            valueLabel = "${downVal.roundToInt()} us",
+                            value = downVal,
+                            valueRange = 0f..20000f,
+                            steps = 19,
+                            enabled = state.hasRoot,
+                            onValueChange = { downVal = (it / 1000f).roundToInt() * 1000f },
+                            onValueChangeFinished = {
+                                onApplySysfs("${spec.basePath}/schedutil/down_rate_limit_us", downVal.roundToInt().toString(), "${spec.label} down rate")
+                            },
+                        )
+                    }
                 }
             }
         }
 
-        if (hw.hasPowerEfficientWq) {
-            item {
-                SectionHeader(title = "Scheduler & Workqueues", icon = Icons.Rounded.Tune)
+        val misc = hw.miscControl
+        val hasSchedCard = hw.hasPowerEfficientWq || misc.hasUclamp || misc.hasSchedAutogroup ||
+            misc.hasSchedChildRunsFirst || hw.hasExynosHotplug || hw.hasExynosCstate
+        if (hasSchedCard) {
+            item(key = "sched_hdr") {
+                SectionHeader(
+                    title = "Scheduler, boost & power",
+                    icon = Icons.Rounded.Tune,
+                    tip = if (misc.hasUclamp) SettingTips.uclamp else SettingTips.powerEfficientWq,
+                )
             }
-            item {
+            item(key = "sched_card") {
+                val sys = snap?.system
                 TonalCard {
-                    SwitchSettingRow(
-                        title = "Power-efficient workqueues",
-                        subtitle = "Migrate unbound workqueues to awake CPUs instead of waking idle cores",
-                        checked = snap?.system?.powerEfficientWq == true,
-                        enabled = state.hasRoot,
-                        tip = SettingTips.powerEfficientWq,
-                        onCheckedChange = { enabled ->
-                            onApplySysfs(
-                                "/sys/module/workqueue/parameters/power_efficient",
-                                if (enabled) "Y" else "N",
-                                "power-efficient workqueues",
-                            )
-                        },
-                    )
+                    if (hw.hasPowerEfficientWq) {
+                        SwitchSettingRow(
+                            title = "Power-efficient workqueues",
+                            subtitle = "Migrate unbound workqueues to awake CPUs instead of waking idle cores",
+                            checked = sys?.powerEfficientWq == true,
+                            enabled = state.hasRoot,
+                            tip = SettingTips.powerEfficientWq,
+                            onCheckedChange = { enabled ->
+                                onApplySysfs(
+                                    "/sys/module/workqueue/parameters/power_efficient",
+                                    if (enabled) "Y" else "N",
+                                    "power-efficient workqueues",
+                                )
+                            },
+                        )
+                    }
+                    if (misc.hasUclamp && sys?.uclampMin != null) {
+                        var minU by remember(sys.uclampMin) { mutableFloatStateOf(sys.uclampMin.toFloat().coerceIn(0f, 1024f)) }
+                        SliderSettingRow(
+                            title = "Global UCLAMP min (floor boost)",
+                            valueLabel = "${minU.roundToInt()} (${(minU / 10.24f).roundToInt()}%)",
+                            value = minU,
+                            valueRange = 0f..1024f,
+                            steps = 15,
+                            enabled = state.hasRoot,
+                            tip = SettingTips.uclamp,
+                            onValueChange = { minU = (it / 64f).roundToInt() * 64f },
+                            onValueChangeFinished = {
+                                onApplySysfs("/proc/sys/kernel/sched_util_clamp_min", minU.roundToInt().toString(), "UCLAMP min")
+                            },
+                        )
+                    }
+                    if (misc.hasUclamp && sys?.uclampMax != null) {
+                        var maxU by remember(sys.uclampMax) { mutableFloatStateOf(sys.uclampMax.toFloat().coerceIn(128f, 1024f)) }
+                        SliderSettingRow(
+                            title = "Global UCLAMP max (ceiling)",
+                            valueLabel = "${maxU.roundToInt()} (${(maxU / 10.24f).roundToInt()}%)",
+                            value = maxU,
+                            valueRange = 128f..1024f,
+                            steps = 13,
+                            enabled = state.hasRoot,
+                            onValueChange = { maxU = (it / 64f).roundToInt() * 64f },
+                            onValueChangeFinished = {
+                                onApplySysfs("/proc/sys/kernel/sched_util_clamp_max", maxU.roundToInt().toString(), "UCLAMP max")
+                            },
+                        )
+                    }
+                    if (misc.hasSchedAutogroup && sys?.schedAutogroup != null) {
+                        SwitchSettingRow(
+                            title = "Scheduler autogroup",
+                            subtitle = "Groups interactive sessions to improve desktop/foreground responsiveness",
+                            checked = sys.schedAutogroup,
+                            enabled = state.hasRoot,
+                            onCheckedChange = {
+                                onApplySysfs("/proc/sys/kernel/sched_autogroup_enabled", if (it) "1" else "0", "sched_autogroup")
+                            },
+                        )
+                    }
+                    if (misc.hasSchedChildRunsFirst && sys?.schedChildRunsFirst != null) {
+                        SwitchSettingRow(
+                            title = "Child runs first after fork",
+                            subtitle = "Schedules newly forked processes before parent",
+                            checked = sys.schedChildRunsFirst,
+                            enabled = state.hasRoot,
+                            onCheckedChange = {
+                                onApplySysfs("/proc/sys/kernel/sched_child_runs_first", if (it) "1" else "0", "child_runs_first")
+                            },
+                        )
+                    }
+                    if (hw.hasExynosHotplug && sys?.exynosHotplug != null) {
+                        SwitchSettingRow(
+                            title = "Exynos CPU hotplug",
+                            subtitle = "Dynamically offlines idle CPU cores",
+                            checked = sys.exynosHotplug,
+                            enabled = state.hasRoot,
+                            onCheckedChange = {
+                                onApplySysfs("/sys/power/cpuhotplug/enabled", if (it) "1" else "0", "CPU hotplug")
+                            },
+                        )
+                    }
+                    if (hw.hasExynosCstate && sys?.exynosCstate != null) {
+                        SwitchSettingRow(
+                            title = "Exynos deep C-states",
+                            subtitle = "Allow deeper CPU sleep states when idle",
+                            checked = sys.exynosCstate,
+                            enabled = state.hasRoot,
+                            onCheckedChange = {
+                                onApplySysfs("/sys/power/cstate_control", if (it) "1" else "0", "C-state control")
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -248,8 +368,95 @@ fun ComputeScreen(
                             },
                         )
                     }
+
+                    if (hw.gpu.hasHistoryDepth && gpu?.historyDepth != null) {
+                        ChipSelector(
+                            label = "DVFS history depth",
+                            selected = gpu.historyDepth.toString(),
+                            options = listOf("1", "2", "4", "8", "12"),
+                            enabled = state.hasRoot,
+                            showCurrentValue = true,
+                            onSelected = {
+                                onApplySysfs("${hw.gpu.basePath}/capacity_history_depth", it, "GPU history depth")
+                            },
+                        )
+                    }
+
+                    if (hw.gpu.hasPowerPolicy && !gpu?.availablePowerPolicies.isNullOrEmpty()) {
+                        ChipSelector(
+                            label = "GPU power policy",
+                            selected = gpu?.powerPolicy,
+                            options = gpu!!.availablePowerPolicies,
+                            enabled = state.hasRoot,
+                            onSelected = {
+                                onApplySysfs("${hw.gpu.basePath}/power_policy", it, "GPU power policy")
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // SoC Buses & Devfreq (MIF / INT / DISP / TPU / DSU / LLCC)
+        if (hw.devfreqBuses.isNotEmpty()) {
+            item(key = "bus_hdr") {
+                SectionHeader(
+                    title = "SoC buses & devfreq",
+                    icon = Icons.Rounded.DeveloperBoard,
+                    tip = SettingTips.devfreqBuses,
+                )
+            }
+            for (bus in hw.devfreqBuses) {
+                item(key = "bus_${bus.name}") {
+                    val live = snap?.devfreqBuses?.find { it.name == bus.name }
+                    val curMhz = formatDevfreqHz(live?.curFreqHz ?: 0L)
+                    val freqOpts = bus.availableFreqsHz.map { it.toString() to formatDevfreqHz(it) }
+                    ExpandableSectionCard(
+                        title = bus.label,
+                        subtitle = "$curMhz" + (live?.governor?.let { " · $it" } ?: ""),
+                        icon = Icons.Rounded.DeveloperBoard,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Current clock", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(curMhz, style = MaterialTheme.typography.labelLarge, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
+                        }
+                        DropdownSelectorRow(
+                            label = "Min frequency",
+                            selectedText = formatDevfreqHz(live?.minFreqHz ?: 0L),
+                            options = freqOpts,
+                            enabled = state.hasRoot,
+                            onSelected = { onApplySysfs("${bus.basePath}/min_freq", it, "${bus.label} min freq") },
+                        )
+                        DropdownSelectorRow(
+                            label = "Max frequency",
+                            selectedText = formatDevfreqHz(live?.maxFreqHz ?: 0L),
+                            options = freqOpts,
+                            enabled = state.hasRoot,
+                            onSelected = { onApplySysfs("${bus.basePath}/max_freq", it, "${bus.label} max freq") },
+                        )
+                        if (bus.availableGovernors.isNotEmpty()) {
+                            HorizontalDivider()
+                            ChipSelector(
+                                label = "Governor",
+                                selected = live?.governor,
+                                options = bus.availableGovernors,
+                                enabled = state.hasRoot,
+                                onSelected = { onApplySysfs("${bus.basePath}/governor", it, "${bus.label} governor") },
+                            )
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+private fun formatDevfreqHz(raw: Long): String {
+    if (raw <= 0L) return "--"
+    // Some Exynos/Pixel devfreq nodes report kHz (<= 10_000_000), others Hz (> 10_000_000)
+    val khz = if (raw > 10_000_000L) raw / 1000L else raw
+    return formatKhz(khz)
 }

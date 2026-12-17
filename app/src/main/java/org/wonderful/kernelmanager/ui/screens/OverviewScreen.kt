@@ -1,7 +1,9 @@
 package org.wonderful.kernelmanager.ui.screens
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -14,28 +16,31 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Balance
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeveloperBoard
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.LayersClear
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -53,13 +58,16 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.wonderful.kernelmanager.R
 import org.wonderful.kernelmanager.data.TuningProfile
@@ -85,6 +93,9 @@ fun OverviewScreen(
     onApplyProfile: (TuningProfile) -> Unit,
     onToggleGraphs: (Boolean) -> Unit,
     onOpenDeviceInfo: () -> Unit,
+    onOpenMonitor: () -> Unit,
+    onOpenTune: () -> Unit,
+    onOpenPower: () -> Unit,
     onRequestExportProfile: () -> Unit,
     onRequestImportProfile: () -> Unit,
     onRequestFlashKernel: () -> Unit,
@@ -94,14 +105,15 @@ fun OverviewScreen(
     val features = hw.features
     val build = features.build
     val dev = hw.deviceInfo
+    val rootPainter = rootMethodPainter(features.rootMethod)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Status hero: one tonal surface, one primary action.
-        item {
+        // Status hero card with official Wonderful SVG icon, metadata rows & quick actions
+        item(key = "hero") {
             val heroBg = when {
                 state.hasRoot && build.isWonderfulKernel -> MaterialTheme.colorScheme.primaryContainer
                 state.hasRoot -> MaterialTheme.colorScheme.secondaryContainer
@@ -119,49 +131,153 @@ fun OverviewScreen(
                 colors = CardDefaults.cardColors(containerColor = heroBg, contentColor = heroFg),
             ) {
                 Column(
-                    modifier = Modifier.padding(24.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     val wb = build.wonderfulBuild
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Text(
-                            text = when {
-                                build.isWonderfulKernel -> "Wonderful Kernel"
-                                else -> "Stock kernel"
-                            },
-                            style = MaterialTheme.typography.headlineSmall,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        wb?.let { ChannelBadge(it.channel) }
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        val versionLine = listOfNotNull(
-                            wb?.version?.let { if (it.first().isDigit()) "v$it" else it },
-                            (wb?.developer ?: build.builder)?.let { "by $it" },
-                        ).joinToString(" · ")
-                        if (versionLine.isNotEmpty()) {
-                            Text(versionLine, style = MaterialTheme.typography.titleSmall)
+                        Surface(
+                            shape = MaterialTheme.shapes.large,
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            modifier = Modifier.size(54.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.ic_wonderful_logo),
+                                    contentDescription = "Wonderful Kernel",
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(MaterialTheme.shapes.medium),
+                                )
+                            }
                         }
-                        Text(
-                            text = build.release,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                        )
-                    }
-                    HorizontalDivider(color = heroFg.copy(alpha = 0.12f))
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("${hw.deviceModel} · ${dev.socName}", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = if (state.hasRoot) rootLabel(features) else "Root not granted · read-only",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = if (build.isWonderfulKernel) "Wonderful Kernel" else "Stock kernel",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (wb != null) {
+                                    ChannelBadge(wb.channel)
+                                } else {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.25f),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (state.hasRoot) Icons.Rounded.Verified else Icons.Rounded.GppBad,
+                                                contentDescription = null,
+                                                tint = heroFg,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                text = if (state.hasRoot) "Active" else "Read-only",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = heroFg,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            val versionLine = listOfNotNull(
+                                wb?.version?.let { if (it.first().isDigit()) "v$it" else it },
+                                (wb?.developer ?: build.builder)?.let { "by $it" },
+                            ).joinToString(" · ")
+                            if (versionLine.isNotEmpty()) {
+                                Text(
+                                    text = versionLine,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = heroFg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = build.release,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                color = heroFg.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HorizontalDivider(color = heroFg.copy(alpha = 0.14f))
+
+                    // Clean icon-led device & root summary lines
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhoneAndroid,
+                                contentDescription = null,
+                                tint = heroFg,
+                                modifier = Modifier.size(17.dp),
+                            )
+                            Text(
+                                text = "${hw.deviceModel} (${hw.deviceCodename}) · ${dev.socName}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (rootPainter != null) {
+                                Icon(
+                                    painter = rootPainter,
+                                    contentDescription = null,
+                                    tint = heroFg,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (state.hasRoot) Icons.Rounded.AdminPanelSettings else Icons.Rounded.GppBad,
+                                    contentDescription = null,
+                                    tint = heroFg,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                            Text(
+                                text = if (state.hasRoot) {
+                                    rootLabel(features) + (features.rootUapi?.let { " · UAPI $it" } ?: "")
+                                } else {
+                                    "Root not granted · read-only mode"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    // Useful 1-tap action strip
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Button(
                             onClick = onRequestFlashKernel,
                             enabled = state.hasRoot && !state.busy,
@@ -173,11 +289,94 @@ fun OverviewScreen(
                                 modifier = Modifier.size(ButtonDefaults.IconSize),
                             )
                             Spacer(modifier = Modifier.width(ButtonDefaults.IconSpacing))
-                            Text("Flash kernel")
+                            Text("Flash")
                         }
-                        OutlinedButton(onClick = onOpenDeviceInfo) {
-                            Text("Device specs")
+                        FilledTonalButton(
+                            onClick = onOpenMonitor,
+                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                        ) {
+                            Icon(
+                                Icons.Rounded.MonitorHeart,
+                                contentDescription = null,
+                                modifier = Modifier.size(ButtonDefaults.IconSize),
+                            )
+                            Spacer(modifier = Modifier.width(ButtonDefaults.IconSpacing))
+                            Text("Monitor & Clean")
                         }
+                        OutlinedButton(
+                            onClick = onOpenDeviceInfo,
+                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                        ) {
+                            Icon(
+                                Icons.Rounded.PhoneAndroid,
+                                contentDescription = null,
+                                modifier = Modifier.size(ButtonDefaults.IconSize),
+                            )
+                            Spacer(modifier = Modifier.width(ButtonDefaults.IconSpacing))
+                            Text("Specs")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Live Glance 2x2 Quick Metrics (tappable shortcuts!)
+        if (snap != null) {
+            item(key = "glance") {
+                val ramTotal = snap.ramTotalMb.takeIf { it > 0L } ?: dev.ramTotalMb.coerceAtLeast(1L)
+                val ramPct = ((snap.ramUsedMb * 100f) / ramTotal).coerceIn(0f, 100f)
+                val maxClusterKhz = snap.clusters.maxOfOrNull { it.curKhz } ?: 0L
+                val watts = if (abs(snap.battery.powerWatts) >= 0.05f) {
+                    String.format("%+.1f W", snap.battery.powerWatts)
+                } else {
+                    String.format("%.1f°C", snap.battery.tempC)
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OverviewGlanceTile(
+                            icon = Icons.Rounded.Speed,
+                            title = "CPU",
+                            value = String.format("%.0f%%", snap.cpuUsagePct),
+                            subtitle = if (maxClusterKhz > 0L) formatKhz(maxClusterKhz) else "Tap to tune",
+                            accent = MaterialTheme.colorScheme.primary,
+                            onClick = onOpenTune,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OverviewGlanceTile(
+                            icon = Icons.Rounded.CleaningServices,
+                            title = "RAM · Clean",
+                            value = String.format("%.1f GB", snap.ramUsedMb / 1024f),
+                            subtitle = String.format("%.0f%% of %.0f GB", ramPct, ramTotal / 1024f),
+                            accent = MaterialTheme.colorScheme.secondary,
+                            onClick = onOpenMonitor,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OverviewGlanceTile(
+                            icon = Icons.Rounded.BatteryChargingFull,
+                            title = "Battery",
+                            value = "${snap.battery.capacityPct}%",
+                            subtitle = "$watts · ${String.format("%.1f°C", snap.battery.tempC)}",
+                            accent = MaterialTheme.colorScheme.primary,
+                            onClick = onOpenPower,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OverviewGlanceTile(
+                            icon = Icons.Rounded.GraphicEq,
+                            title = "GPU & I/O",
+                            value = String.format("%.0f%%", snap.gpuUsagePct),
+                            subtitle = String.format("I/O %.1f MB/s", snap.ioThroughputMbSec),
+                            accent = MaterialTheme.colorScheme.tertiary,
+                            onClick = onOpenMonitor,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
@@ -265,15 +464,24 @@ fun OverviewScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     for (preset in TuningProfile.entries) {
+                        val selected = state.bootSettings.activeProfile == preset.title
+                        val profileIcon = when (preset) {
+                            TuningProfile.BALANCED -> Icons.Rounded.Balance
+                            TuningProfile.BATTERY -> Icons.Rounded.BatterySaver
+                            TuningProfile.PERFORMANCE -> Icons.Rounded.Speed
+                            TuningProfile.GAMING -> Icons.Rounded.SportsEsports
+                        }
                         FilterChip(
-                            selected = state.bootSettings.activeProfile == preset.title,
+                            selected = selected,
                             enabled = state.hasRoot && !state.busy,
                             onClick = { onApplyProfile(preset) },
                             label = { Text(preset.title) },
-                            leadingIcon = if (state.bootSettings.activeProfile == preset.title) {
-                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
-                            } else {
-                                null
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (selected) Icons.Rounded.Check else profileIcon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(FilterChipDefaults.IconSize),
+                                )
                             },
                         )
                     }
@@ -352,12 +560,17 @@ fun OverviewScreen(
                     val ioMax = (hist.ioMbSec.maxOrNull() ?: 10f).coerceAtLeast(10f)
                     UsageSparklineCard(
                         title = "Storage I/O (${hw.blockDevice ?: "disk"})",
-                        valueLabel = String.format("%.1f MB/s", snap.ioThroughputMbSec),
+                        valueLabel = String.format("R %.1f / W %.1f MB/s", snap.ioReadMbSec, snap.ioWriteMbSec),
                         samples = hist.ioMbSec,
                         maxValue = ioMax,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         icon = Icons.Rounded.Storage,
                     )
+                    TextButton(onClick = onOpenMonitor) {
+                        Icon(Icons.Rounded.MonitorHeart, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Inspect per-process CPU, GPU, RAM & I/O")
+                    }
                 }
             }
         }

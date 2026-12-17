@@ -17,6 +17,7 @@ import android.system.OsConstants
 import android.view.Display
 import android.view.WindowManager
 import org.wonderful.kernelmanager.root.RootShell
+import org.wonderful.kernelmanager.root.WonderfulCtl
 
 enum class SocFamily(val displayName: String) {
     TENSOR_G4("Google Tensor G4 (zumapro)"),
@@ -324,6 +325,7 @@ object HardwareDetector {
     )
 
     suspend fun detect(context: Context): HardwareProfile {
+        WonderfulCtl.init(context)
         val board = Build.BOARD.lowercase()
         val device = Build.DEVICE.lowercase()
         val hardware = Build.HARDWARE.lowercase()
@@ -776,6 +778,28 @@ object HardwareDetector {
     }
 
     private suspend fun detectVoltage(existProbe: Set<String>): VoltageSpec {
+        // 1) Prefer stealth root-only prctl supercall (zero /sys/kernel/wonderful exposure).
+        val supercallDomains = WonderfulCtl.listVoltageDomains().toSet()
+        if (supercallDomains.isNotEmpty()) {
+            val domains = pixelDomainMeta.filter { it.first in supercallDomains }.map { (id, label, group) ->
+                VoltageDomainSpec(
+                    id = id,
+                    label = label,
+                    group = group,
+                    marginPath = "${WonderfulCtl.VOLT_PREFIX}$id",
+                    fvTablePath = "${WonderfulCtl.FV_PREFIX}$id",
+                )
+            }
+            return VoltageSpec(
+                backend = VoltageBackend.WONDERFUL_TENSOR,
+                stepUv = 6250,
+                minUv = -100000,
+                maxUv = 50000,
+                domains = domains,
+            )
+        }
+
+        // 2) Legacy /sys/kernel/wonderful fallback for older Wonderful Kernel builds.
         val wonderfulDir = "/sys/kernel/wonderful/volt_margin"
         if (wonderfulDir in existProbe) {
             val present = RootShell.listDir(wonderfulDir).toSet()

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.DisplaySettings
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -27,6 +28,7 @@ import org.wonderful.kernelmanager.ui.MainUiState
 fun TuneScreen(
     state: MainUiState,
     onApplySysfs: (path: String, value: String, label: String?) -> Unit,
+    onApplyAndroidSetting: (namespace: String, key: String, value: String?, label: String) -> Unit,
     onApplyMargin: (domainId: String, path: String, uv: Int) -> Unit,
     onApplyVoltagePreset: (targetUv: Int, label: String) -> Unit,
     onResetAllVoltages: () -> Unit,
@@ -44,26 +46,37 @@ fun TuneScreen(
             SegmentedButton(
                 selected = subTab == 0,
                 onClick = { subTab = 0 },
-                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
                 icon = { Icon(Icons.Rounded.Memory, contentDescription = null) },
-                label = { Text("CPU & GPU") },
+                label = { Text("Compute", maxLines = 1) },
             )
             SegmentedButton(
                 selected = subTab == 1,
                 onClick = { subTab = 1 },
-                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
+                icon = { Icon(Icons.Rounded.DisplaySettings, contentDescription = null) },
+                label = { Text("Display", maxLines = 1) },
+            )
+            SegmentedButton(
+                selected = subTab == 2,
+                onClick = { subTab = 2 },
+                shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
                 icon = { Icon(Icons.Rounded.Bolt, contentDescription = null) },
-                label = { Text("Voltage (UV)") },
+                label = { Text("Voltage", maxLines = 1) },
             )
         }
 
-        if (subTab == 0) {
-            ComputeScreen(
+        when (subTab) {
+            0 -> ComputeScreen(
                 state = state,
                 onApplySysfs = onApplySysfs,
             )
-        } else {
-            VoltageScreen(
+            1 -> DisplayScreen(
+                state = state,
+                onApplySysfs = onApplySysfs,
+                onApplyAndroidSetting = onApplyAndroidSetting,
+            )
+            else -> VoltageScreen(
                 state = state,
                 onApplyMargin = onApplyMargin,
                 onApplyVoltagePreset = onApplyVoltagePreset,

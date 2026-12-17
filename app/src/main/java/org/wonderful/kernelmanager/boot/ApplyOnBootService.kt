@@ -18,6 +18,7 @@ import org.wonderful.kernelmanager.R
 import org.wonderful.kernelmanager.data.KernelRepository
 import org.wonderful.kernelmanager.data.SettingsStore
 import org.wonderful.kernelmanager.root.RootShell
+import org.wonderful.kernelmanager.root.WonderfulCtl
 
 class ApplyOnBootService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -43,6 +44,7 @@ class ApplyOnBootService : Service() {
     private suspend fun runApply() {
         val store = SettingsStore(this)
         val repo = KernelRepository(this, store)
+        WonderfulCtl.init(this)
         delay(store.bootDelaySeconds * 1000L)
 
         if (!RootShell.probeRoot()) {
@@ -78,8 +80,16 @@ class ApplyOnBootService : Service() {
                 } else {
                     store.uvBootApplyInProgress = true
                     var uvCount = 0
+                    val supercallReady = WonderfulCtl.ping()
                     for ((path, uv) in uvMap) {
-                        if (RootShell.writeFile(path, uv.toString())) uvCount++
+                        val ok = when {
+                            WonderfulCtl.isSupercallVoltPath(path) ->
+                                WonderfulCtl.setVoltageMargin(WonderfulCtl.domainFromVoltPath(path), uv).first
+                            supercallReady && path.startsWith("/sys/kernel/wonderful/volt_margin/") ->
+                                WonderfulCtl.setVoltageMargin(path.removePrefix("/sys/kernel/wonderful/volt_margin/"), uv).first
+                            else -> RootShell.writeFile(path, uv.toString())
+                        }
+                        if (ok) uvCount++
                     }
                     // Wait briefly under load before declaring the voltage table stable.
                     delay(4000L)

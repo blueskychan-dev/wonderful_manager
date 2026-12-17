@@ -1,12 +1,18 @@
 # Wonderful Kernel build info contract
 
 Wonderful Kernel Manager shows a kernel's version, release channel and developer
-when the build publishes them. The kernel (or a root module / flasher) exposes a
-plain-text `key=value` file. The app reads the **first** of these that exists:
+when the build publishes them. To avoid exposing custom-kernel markers to
+unprivileged apps (anti-cheat / Play Integrity / root detectors), Wonderful
+Kernel embeds `build_info` in kernel `.rodata` and exposes it **only** to
+`UID 0 + CAP_SYS_ADMIN` via the `prctl(0x574E4446, 1, buf, len, 0)` supercall
+(non-root callers get standard `-EINVAL` and see zero `/sys` or `/proc` files).
 
-1. `/sys/kernel/wonderful/build_info`: preferred, exported by the kernel itself
-2. `/proc/wonderful/build_info`
-3. `/data/adb/wonderful/build_info`: written by a root module or the flasher
+The app queries sources in this order and uses the first that succeeds:
+
+1. **Root-only kernel supercall** (`prctl(0x574E4446, WONDERFUL_CMD_BUILD_INFO, ...)` via `libwonderful_ctl.so`)
+2. `/data/adb/wonderful/build_info` (root-only fallback written by a module/flasher)
+3. `/sys/kernel/wonderful/build_info` (legacy fallback)
+4. `/proc/wonderful/build_info` (legacy fallback)
 
 ## Format
 

@@ -12,8 +12,8 @@ android {
         applicationId = "org.wonderful.kernelmanager"
         minSdk = 29
         targetSdk = 34
-        versionCode = 20300
-        versionName = "2.3.0"
+        versionCode = 20301
+        versionName = "2.3.1"
     }
 
     buildTypes {
@@ -41,7 +41,7 @@ android {
         // Strong skipping: composables with unchanged (by instance) params skip
         // recomposition, so the 1.5 s telemetry poll only redraws what changed.
         freeCompilerArgs += listOf(
-            "-P", "plugin:androidx.compose.compiler.plugins.kotlin:experimentalStrongSkipping=true",
+            "-P", "plugin:androidx.compose.compiler.plugins.kotlin:strongSkipping=true",
         )
     }
 
@@ -55,6 +55,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // Keep libwonderful_ctl.so extracted to nativeLibraryDir so root shell can execute it.
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
