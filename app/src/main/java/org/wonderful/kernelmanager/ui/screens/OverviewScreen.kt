@@ -138,21 +138,11 @@ fun OverviewScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Surface(
-                            shape = MaterialTheme.shapes.large,
-                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            modifier = Modifier.size(54.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.ic_wonderful_logo),
-                                    contentDescription = "Wonderful Kernel",
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(MaterialTheme.shapes.medium),
-                                )
-                            }
-                        }
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_wonderful_logo),
+                            contentDescription = "Wonderful Kernel",
+                            modifier = Modifier.size(52.dp),
+                        )
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
