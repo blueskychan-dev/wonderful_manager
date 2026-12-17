@@ -18,7 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.DeveloperBoard
@@ -38,10 +38,13 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -63,6 +66,8 @@ import org.wonderful.kernelmanager.data.TuningProfile
 import org.wonderful.kernelmanager.hardware.RootMethod
 import org.wonderful.kernelmanager.ui.MainUiState
 import org.wonderful.kernelmanager.ui.components.AlertBannerCard
+import org.wonderful.kernelmanager.ui.components.ChannelBadge
+import org.wonderful.kernelmanager.ui.components.rootLabel
 import org.wonderful.kernelmanager.ui.components.InfoKeyValueRow
 import org.wonderful.kernelmanager.ui.components.SectionHeader
 import org.wonderful.kernelmanager.ui.components.SettingTips
@@ -92,15 +97,15 @@ fun OverviewScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Hero Status Card
+        // Status hero: one tonal surface, one primary action.
         item {
             val heroBg = when {
                 state.hasRoot && build.isWonderfulKernel -> MaterialTheme.colorScheme.primaryContainer
                 state.hasRoot -> MaterialTheme.colorScheme.secondaryContainer
-                else -> MaterialTheme.colorScheme.surfaceVariant
+                else -> MaterialTheme.colorScheme.surfaceContainerHighest
             }
             val heroFg = when {
                 state.hasRoot && build.isWonderfulKernel -> MaterialTheme.colorScheme.onPrimaryContainer
@@ -110,100 +115,68 @@ fun OverviewScreen(
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(26.dp),
-                colors = CardDefaults.cardColors(containerColor = heroBg),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = heroBg, contentColor = heroFg),
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                    val wb = build.wonderfulBuild
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                            modifier = Modifier.size(56.dp),
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_wonderful_logo),
-                                contentDescription = "Wonderful Manager",
-                                modifier = Modifier
-                                    .padding(6.dp)
-                                    .clip(RoundedCornerShape(12.dp)),
-                            )
+                        Text(
+                            text = when {
+                                build.isWonderfulKernel -> "Wonderful Kernel"
+                                else -> "Stock kernel"
+                            },
+                            style = MaterialTheme.typography.headlineSmall,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        wb?.let { ChannelBadge(it.channel) }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val versionLine = listOfNotNull(
+                            wb?.version?.let { if (it.first().isDigit()) "v$it" else it },
+                            (wb?.developer ?: build.builder)?.let { "by $it" },
+                        ).joinToString(" · ")
+                        if (versionLine.isNotEmpty()) {
+                            Text(versionLine, style = MaterialTheme.typography.titleSmall)
                         }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = when {
-                                    state.hasRoot && build.isWonderfulKernel -> "Wonderful Kernel Active"
-                                    state.hasRoot -> "Root Active • Standard Kernel"
-                                    else -> "Read-Only • No Root"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = heroFg,
-                            )
-                            Text(
-                                text = "${hw.deviceModel} (${hw.deviceCodename}) • ${dev.socName}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = heroFg.copy(alpha = 0.88f),
-                            )
-                            Text(
-                                text = build.release,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = heroFg.copy(alpha = 0.78f),
-                            )
-                        }
+                        Text(
+                            text = build.release,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                        )
+                    }
+                    HorizontalDivider(color = heroFg.copy(alpha = 0.12f))
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("${hw.deviceModel} · ${dev.socName}", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = if (state.hasRoot) rootLabel(features) else "Root not granted · read-only",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
 
-                    // Quick Action Strip
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        FilledTonalButton(
-                            onClick = onOpenDeviceInfo,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Device Specs", style = MaterialTheme.typography.labelMedium)
-                        }
-                        FilledTonalButton(
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
                             onClick = onRequestFlashKernel,
                             enabled = state.hasRoot && !state.busy,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
                         ) {
-                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Flash Kernel", style = MaterialTheme.typography.labelMedium)
+                            Icon(
+                                Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                modifier = Modifier.size(ButtonDefaults.IconSize),
+                            )
+                            Spacer(modifier = Modifier.width(ButtonDefaults.IconSpacing))
+                            Text("Flash kernel")
                         }
-                        OutlinedButton(
-                            onClick = onRequestExportProfile,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Export", style = MaterialTheme.typography.labelMedium)
-                        }
-                        OutlinedButton(
-                            onClick = onRequestImportProfile,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Import", style = MaterialTheme.typography.labelMedium)
+                        OutlinedButton(onClick = onOpenDeviceInfo) {
+                            Text("Device specs")
                         }
                     }
                 }
@@ -215,7 +188,7 @@ fun OverviewScreen(
             item {
                 AlertBannerCard(
                     icon = Icons.Rounded.GppBad,
-                    title = "Root Access Not Granted",
+                    title = "Root access not granted",
                     message = "Running in read-only mode. Device, battery, display, sensor, and memory telemetry remain available; grant root in KernelSU-Next or Magisk to unlock kernel tuning and flashing.",
                     isError = true,
                 )
@@ -225,7 +198,7 @@ fun OverviewScreen(
             item {
                 AlertBannerCard(
                     icon = Icons.Rounded.WarningAmber,
-                    title = "Not Running Wonderful Kernel",
+                    title = "Not running Wonderful Kernel",
                     message = "Detected '${build.release}'. Standard Linux/Android tweaks still work with root, while Tensor ACPM voltage margins, ECT/SRAM FV tables, and PPS charging wattage limits require Wonderful Kernel.",
                     isError = false,
                 )
@@ -235,83 +208,44 @@ fun OverviewScreen(
         // Root & Kernel Stack Badges (using authentic KSU-Next, Magisk, APatch, SUSFS icons!)
         item {
             SectionHeader(
-                title = "Root & Kernel Stack",
+                title = "Root & kernel stack",
                 icon = Icons.Rounded.Security,
                 tip = SettingTips.kernelFeatures,
             )
         }
         item {
             val rootPainter = rootMethodPainter(features.rootMethod)
-            val rootLabel = buildString {
-                append(features.rootMethod.displayName)
-                features.rootVersion?.take(14)?.let { append(" $it") }
-            }
-            val susLabel = if (features.hasSusfs) {
-                "SUSFS ${features.susfsVersion.orEmpty()}".trim()
-            } else {
-                "SUSFS"
-            }
-            val nmLabel = if (features.hasNoMount) {
-                "NoMount ${features.noMountVersion.orEmpty()}".trim()
-            } else {
-                "NoMount"
-            }
-
             TonalCard {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    StatusPill(
-                        label = rootLabel,
-                        active = features.rootMethod != RootMethod.NONE,
-                        painter = rootPainter,
-                        icon = if (rootPainter == null) {
-                            if (features.rootMethod == RootMethod.NONE) Icons.Rounded.GppBad else Icons.Rounded.AdminPanelSettings
-                        } else {
-                            null
-                        },
-                    )
-                    StatusPill(
-                        label = susLabel,
-                        active = features.hasSusfs,
-                        painter = painterResource(id = R.drawable.ic_susfs),
-                    )
-                    StatusPill(
-                        label = nmLabel,
-                        active = features.hasNoMount,
-                        icon = Icons.Rounded.LayersClear,
-                    )
-                    StatusPill(
-                        label = "Droidspaces",
-                        active = features.droidspacesReady,
-                        icon = Icons.Rounded.ViewInAr,
-                    )
-                    StatusPill(
-                        label = "MGLRU",
-                        active = features.hasMglru,
-                        icon = Icons.Rounded.Memory,
-                    )
-                    StatusPill(
-                        label = if (build.hasTcpPlb) "BBRv3 + PLB" else "BBRv3",
-                        active = features.hasBbr,
-                        icon = Icons.Rounded.NetworkCheck,
-                    )
-                    StatusPill(
-                        label = "CASS",
-                        active = build.hasCassScheduler,
-                        icon = Icons.Rounded.Hub,
-                    )
-                    StatusPill(
-                        label = "GCC LTO",
-                        active = build.hasGccLto,
-                        icon = Icons.Rounded.Build,
-                    )
-                    StatusPill(
-                        label = if (features.virtualization.hasKvmDevice) "KVM" else "KVM Off",
-                        active = features.virtualization.hasKvmDevice,
-                        painter = painterResource(id = R.drawable.ic_linux),
-                    )
+                    if (features.rootMethod != RootMethod.NONE) {
+                        StatusPill(
+                            label = rootLabel(features),
+                            active = true,
+                            painter = rootPainter,
+                            icon = if (rootPainter == null) Icons.Rounded.AdminPanelSettings else null,
+                        )
+                    }
+                    if (features.hasSusfs) {
+                        StatusPill(
+                            label = "SUSFS ${features.susfsVersion.orEmpty()}".trim(),
+                            active = true,
+                            painter = painterResource(id = R.drawable.ic_susfs),
+                        )
+                    }
+                    if (features.hasNoMount) {
+                        StatusPill("NoMount ${features.noMountVersion.orEmpty()}".trim(), active = true, icon = Icons.Rounded.LayersClear)
+                    }
+                    if (features.droidspacesReady) StatusPill("Droidspaces", active = true, icon = Icons.Rounded.ViewInAr)
+                    if (features.hasMglru) StatusPill("MGLRU", active = true, icon = Icons.Rounded.Memory)
+                    if (features.hasBbr) StatusPill(if (build.hasTcpPlb) "BBRv3 + PLB" else "BBRv3", active = true, icon = Icons.Rounded.NetworkCheck)
+                    if (build.hasCassScheduler) StatusPill("CASS", active = true, icon = Icons.Rounded.Hub)
+                    if (build.hasGccLto) StatusPill("GCC LTO", active = true, icon = Icons.Rounded.Build)
+                    if (features.virtualization.hasKvmDevice) {
+                        StatusPill("KVM", active = true, painter = painterResource(id = R.drawable.ic_linux))
+                    }
                 }
             }
         }
@@ -319,7 +253,7 @@ fun OverviewScreen(
         // Tuning Profiles
         item {
             SectionHeader(
-                title = "Tuning Profiles",
+                title = "Tuning profiles",
                 icon = Icons.Rounded.Tune,
                 tip = SettingTips.profiles,
             )
@@ -337,7 +271,7 @@ fun OverviewScreen(
                             onClick = { onApplyProfile(preset) },
                             label = { Text(preset.title) },
                             leadingIcon = if (state.bootSettings.activeProfile == preset.title) {
-                                { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
                             } else {
                                 null
                             },
@@ -365,7 +299,7 @@ fun OverviewScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 SectionHeader(
-                    title = "Live Usage Graphs",
+                    title = "Live usage graphs",
                     icon = Icons.AutoMirrored.Rounded.ShowChart,
                     tip = SettingTips.liveGraphs,
                     modifier = Modifier.weight(1f),
@@ -382,27 +316,27 @@ fun OverviewScreen(
                 val hist = state.graphHistory
                 TonalCard {
                     UsageSparklineCard(
-                        title = "CPU Usage",
+                        title = "CPU",
                         valueLabel = String.format("%.0f%%", snap.cpuUsagePct),
                         samples = hist.cpuPct,
                         maxValue = 100f,
                         color = MaterialTheme.colorScheme.primary,
                         icon = Icons.Rounded.Memory,
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     UsageSparklineCard(
-                        title = "GPU Usage",
+                        title = "GPU",
                         valueLabel = String.format("%.0f%%", snap.gpuUsagePct),
                         samples = hist.gpuPct,
                         maxValue = 100f,
                         color = MaterialTheme.colorScheme.tertiary,
                         icon = Icons.Rounded.GraphicEq,
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     val ramTotalMb = snap.ramTotalMb.takeIf { it > 0L } ?: dev.ramTotalMb.coerceAtLeast(1L)
                     val ramPctNow = ((snap.ramUsedMb.toFloat() / ramTotalMb.toFloat()) * 100f).coerceIn(0f, 100f)
                     UsageSparklineCard(
-                        title = "RAM Usage",
+                        title = "RAM",
                         valueLabel = String.format(
                             "%.1f / %.1f GB (%.0f%%)",
                             snap.ramUsedMb / 1024f,
@@ -411,17 +345,17 @@ fun OverviewScreen(
                         ),
                         samples = hist.ramPct,
                         maxValue = 100f,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                        color = MaterialTheme.colorScheme.secondary,
                         icon = Icons.Rounded.DeveloperBoard,
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     val ioMax = (hist.ioMbSec.maxOrNull() ?: 10f).coerceAtLeast(10f)
                     UsageSparklineCard(
                         title = "Storage I/O (${hw.blockDevice ?: "disk"})",
                         valueLabel = String.format("%.1f MB/s", snap.ioThroughputMbSec),
                         samples = hist.ioMbSec,
                         maxValue = ioMax,
-                        color = MaterialTheme.colorScheme.secondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         icon = Icons.Rounded.Storage,
                     )
                 }
@@ -431,7 +365,7 @@ fun OverviewScreen(
         // Live Frequencies
         if (snap != null && (hw.clusters.isNotEmpty() || snap.gpu != null)) {
             item {
-                SectionHeader(title = "Live Frequencies", icon = Icons.Rounded.Speed)
+                SectionHeader(title = "Live frequencies", icon = Icons.Rounded.Speed)
             }
             item {
                 TonalCard {
@@ -499,7 +433,7 @@ fun OverviewScreen(
         // Compact Live System Snapshot
         if (snap != null) {
             item {
-                SectionHeader(title = "Live Snapshot", icon = Icons.Rounded.Memory)
+                SectionHeader(title = "Live snapshot", icon = Icons.Rounded.Memory)
             }
             item {
                 TonalCard {
@@ -544,8 +478,8 @@ fun OverviewScreen(
                     )
                     if (state.idroidModeEnabled) {
                         InfoKeyValueRow(
-                            label = "iDroid Boost",
-                            value = "Active",
+                            label = "VM & emulation mode",
+                            value = "On",
                             valueColor = MaterialTheme.colorScheme.primary,
                         )
                     }

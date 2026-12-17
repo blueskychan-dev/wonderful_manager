@@ -1,6 +1,17 @@
 package org.wonderful.kernelmanager.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +63,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.wonderful.kernelmanager.R
+import org.wonderful.kernelmanager.hardware.FeatureFlags
+import org.wonderful.kernelmanager.hardware.ReleaseChannel
 import org.wonderful.kernelmanager.hardware.RootMethod
 
 @Composable
@@ -64,13 +77,15 @@ fun SectionHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 8.dp, bottom = 2.dp, start = 4.dp),
+            .heightIn(min = 38.dp)
+            .padding(top = 8.dp, start = 4.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f),
         ) {
             if (icon != null) {
                 Icon(
@@ -83,7 +98,6 @@ fun SectionHeader(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.primary,
             )
         }
@@ -102,7 +116,7 @@ fun InfoTipButton(
 
     IconButton(
         onClick = { open = true },
-        modifier = modifier.size(30.dp),
+        modifier = modifier.size(40.dp),
     ) {
         Icon(
             imageVector = Icons.Outlined.Info,
@@ -125,8 +139,7 @@ fun InfoTipButton(
             title = {
                 Text(
                     text = tip.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.headlineSmall,
                 )
             },
             text = {
@@ -138,8 +151,8 @@ fun InfoTipButton(
                     )
                     if (!tip.caution.isNullOrBlank()) {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.errorContainer,
                         ) {
                             Row(
                                 modifier = Modifier
@@ -158,7 +171,6 @@ fun InfoTipButton(
                                     Text(
                                         text = "Watch out",
                                         style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onErrorContainer,
                                     )
                                     Text(
@@ -182,18 +194,17 @@ fun InfoTipButton(
 @Composable
 fun TonalCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = containerColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             content = content,
         )
     }
@@ -219,34 +230,32 @@ fun AlertBannerCard(
     }
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = bg),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.Top,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = fg,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(24.dp),
             )
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleMedium,
                     color = fg,
                 )
                 Text(
                     text = message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = fg.copy(alpha = 0.9f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = fg,
                 )
             }
         }
@@ -261,49 +270,71 @@ fun StatusPill(
     icon: ImageVector? = null,
     painter: Painter? = null,
 ) {
-    val bg = if (active) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant
-    }
+    // Mirrors M3 filter-chip states: selected = secondaryContainer, else outlined.
+    val bg = if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
     val fg = if (active) {
-        MaterialTheme.colorScheme.onPrimaryContainer
+        MaterialTheme.colorScheme.onSecondaryContainer
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.heightIn(min = 32.dp),
+        shape = MaterialTheme.shapes.small,
         color = bg,
+        border = if (active) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             when {
                 painter != null -> Icon(
                     painter = painter,
                     contentDescription = null,
                     tint = fg,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(18.dp),
                 )
                 icon != null -> Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = fg,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(18.dp),
                 )
             }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                style = MaterialTheme.typography.labelLarge,
                 color = fg,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+/** "KernelSU-Next 3.4.2" — the manager name plus its clean version, no uapi noise. */
+fun rootLabel(features: FeatureFlags): String =
+    listOfNotNull(features.rootMethod.displayName, features.rootVersion).joinToString(" ")
+
+/** Small tonal badge for a kernel release channel. Riskier channels get warmer colours. */
+@Composable
+fun ChannelBadge(channel: ReleaseChannel, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val (bg, fg) = when (channel) {
+        ReleaseChannel.STABLE -> scheme.primaryContainer to scheme.onPrimaryContainer
+        ReleaseChannel.BETA -> scheme.tertiaryContainer to scheme.onTertiaryContainer
+        ReleaseChannel.ALPHA, ReleaseChannel.EXPERIMENTAL, ReleaseChannel.NIGHTLY ->
+            scheme.errorContainer to scheme.onErrorContainer
+        ReleaseChannel.UNKNOWN -> scheme.surfaceContainerHighest to scheme.onSurfaceVariant
+    }
+    Surface(modifier = modifier, shape = MaterialTheme.shapes.small, color = bg) {
+        Text(
+            text = channel.label,
+            style = MaterialTheme.typography.labelMedium,
+            color = fg,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
     }
 }
 
@@ -328,44 +359,35 @@ fun ExpandableSectionCard(
     var expanded by remember { mutableStateOf(initiallyExpanded) }
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 72.dp)
                     .clickable { expanded = !expanded }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp),
+                )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -374,18 +396,24 @@ fun ExpandableSectionCard(
                 if (tip != null) {
                     InfoTipButton(tip = tip)
                 }
+                val rotation by animateFloatAsState(if (expanded) 180f else 0f, label = "chevron")
                 Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    imageVector = Icons.Rounded.ExpandMore,
                     contentDescription = if (expanded) "Collapse" else "Expand",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.rotate(rotation),
                 )
             }
-            AnimatedVisibility(visible = expanded) {
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     content = content,
                 )
             }
@@ -432,7 +460,6 @@ fun InfoKeyValueRow(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
             fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
-            fontWeight = FontWeight.Medium,
             color = valueColor,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -450,7 +477,15 @@ fun SwitchSettingRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -462,7 +497,6 @@ fun SwitchSettingRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (tip != null) {
@@ -472,16 +506,16 @@ fun SwitchSettingRow(
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
-        Spacer(modifier = Modifier.width(12.dp))
+        Spacer(modifier = Modifier.width(16.dp))
         Switch(
             checked = checked,
             enabled = enabled,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
         )
     }
 }
@@ -511,12 +545,17 @@ fun DropdownSelectorRow(
             OutlinedButton(
                 onClick = { expanded = true },
                 enabled = enabled && options.isNotEmpty(),
-                shape = RoundedCornerShape(12.dp),
             ) {
                 Text(
                     text = selectedText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    Icons.Rounded.ArrowDropDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
                 )
             }
             DropdownMenu(
@@ -545,29 +584,54 @@ fun ChipSelector(
     options: List<String>,
     enabled: Boolean = true,
     tip: SettingTip? = null,
+    showCurrentValue: Boolean = false,
     onSelected: (String) -> Unit,
 ) {
+    // If the kernel currently reports a value not in the preset list (e.g. 1048576),
+    // include it so the user immediately sees what is active instead of blank chips.
+    val effectiveOptions = remember(selected, options) {
+        if (!selected.isNullOrBlank() && selected !in options) {
+            options + selected
+        } else {
+            options
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.weight(1f),
-            )
-            if (tip != null) {
-                InfoTipButton(tip = tip)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (tip != null) {
+                    InfoTipButton(tip = tip)
+                }
+            }
+            if (showCurrentValue && !selected.isNullOrBlank()) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = selected,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
         }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            for (opt in options) {
+            for (opt in effectiveOptions) {
                 FilterChip(
                     selected = opt == selected,
                     enabled = enabled,
@@ -604,8 +668,7 @@ fun SliderSettingRow(
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
+                    style = MaterialTheme.typography.bodyLarge,
                 )
                 if (tip != null) {
                     InfoTipButton(tip = tip)
@@ -614,6 +677,7 @@ fun SliderSettingRow(
             Text(
                 text = valueLabel,
                 style = MaterialTheme.typography.labelLarge,
+                fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.primary,
             )
         }

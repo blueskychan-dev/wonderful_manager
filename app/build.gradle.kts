@@ -12,8 +12,8 @@ android {
         applicationId = "org.wonderful.kernelmanager"
         minSdk = 29
         targetSdk = 34
-        versionCode = 20201
-        versionName = "2.2.1"
+        versionCode = 20300
+        versionName = "2.3.0"
     }
 
     buildTypes {
@@ -38,6 +38,11 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+        // Strong skipping: composables with unchanged (by instance) params skip
+        // recomposition, so the 1.5 s telemetry poll only redraws what changed.
+        freeCompilerArgs += listOf(
+            "-P", "plugin:androidx.compose.compiler.plugins.kotlin:experimentalStrongSkipping=true",
+        )
     }
 
     buildFeatures {
@@ -72,4 +77,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // Installs the baseline profiles shipped inside Compose/Material3 at install
+    // time, so first launches and scrolling run AOT-compiled instead of JIT.
+    implementation("androidx.profileinstaller:profileinstaller:1.3.1")
 }

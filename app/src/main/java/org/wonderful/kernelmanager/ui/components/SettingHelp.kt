@@ -184,8 +184,8 @@ object SettingTips {
     )
 
     val idroidBoost = SettingTip(
-        title = "iDroid & Virtualization Boost",
+        title = "VM & emulation mode",
         description = "Optimizes Android & kernel runtime for tiann/iDroid (native iOS on Android via seccomp + Metal-to-Vulkan) and AVF/KVM VMs: lifts Android's phantom process killer limit, raises vm.max_map_count to 262,144 for large dyld caches, sets fast 500 us schedutil ramp, boosts Mali GPU headroom for 120 FPS Vulkan rendering, and tunes KVM halt-poll latency.",
-        caution = "Disabling power-efficient workqueues and raising GPU headroom uses slightly more battery while enabled. Toggle back OFF when you finish running iDroid or VMs.",
+        caution = "Disabling power-efficient workqueues and raising GPU headroom uses slightly more battery while enabled. Turn it off when you're done running iDroid or VMs.",
     )
 }

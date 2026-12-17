@@ -120,7 +120,7 @@ fun SystemScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (boot.uvGuardTripped) {
@@ -150,7 +150,7 @@ fun SystemScreen(
                     FilledTonalButton(
                         onClick = onRequestFlashKernel,
                         enabled = state.hasRoot && !state.busy,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -160,7 +160,7 @@ fun SystemScreen(
                     OutlinedButton(
                         onClick = onBackupBootPartitions,
                         enabled = state.hasRoot && !state.busy,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -175,7 +175,7 @@ fun SystemScreen(
                     OutlinedButton(
                         onClick = { pendingRebootMode = "reboot" to "" },
                         enabled = state.hasRoot,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.medium,
                     ) {
                         Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -184,14 +184,14 @@ fun SystemScreen(
                     OutlinedButton(
                         onClick = { pendingRebootMode = "reboot to Bootloader" to "bootloader" },
                         enabled = state.hasRoot,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.medium,
                     ) {
                         Text("Bootloader")
                     }
                     OutlinedButton(
                         onClick = { pendingRebootMode = "reboot to Recovery" to "recovery" },
                         enabled = state.hasRoot,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.medium,
                     ) {
                         Text("Recovery")
                     }
@@ -202,14 +202,14 @@ fun SystemScreen(
         // 2. iDroid & Virtualization (KVM / pKVM)
         item {
             ExpandableSectionCard(
-                title = "iDroid & Virtualization",
-                subtitle = (if (state.idroidModeEnabled) "Boost ON" else "Boost OFF") + " • ${virt.kvmMode}",
+                title = "VMs & emulation",
+                subtitle = (if (state.idroidModeEnabled) "Mode on" else "Mode off") + " • ${virt.kvmMode}",
                 icon = Icons.Rounded.PhoneIphone,
                 tip = SettingTips.idroidBoost,
                 initiallyExpanded = true,
             ) {
                 SwitchSettingRow(
-                    title = "iDroid & Virtualization Boost",
+                    title = "VM & emulation mode",
                     subtitle = "Disables phantom process killer, raises vm.max_map_count to 262k, boosts Mali GPU headroom & fast schedutil ramp",
                     checked = state.idroidModeEnabled,
                     enabled = state.hasRoot && !state.busy,
@@ -459,7 +459,7 @@ fun SystemScreen(
                 OutlinedButton(
                     onClick = onDropCaches,
                     enabled = state.hasRoot,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -688,7 +688,7 @@ fun SystemScreen(
                 ) {
                     OutlinedButton(
                         onClick = onRequestExportProfile,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -697,7 +697,7 @@ fun SystemScreen(
                     }
                     OutlinedButton(
                         onClick = onRequestImportProfile,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -730,7 +730,7 @@ fun SystemScreen(
                 )
                 OutlinedButton(
                     onClick = onClearSaved,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.medium,
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error,
                     ),

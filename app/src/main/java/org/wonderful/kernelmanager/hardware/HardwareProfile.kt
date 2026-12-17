@@ -56,6 +56,44 @@ data class GpuSpec(
     val availableGovernors: List<String>,
     val hasHeadroom: Boolean,
     val hasPowerPolicy: Boolean,
+    val hasHistoryDepth: Boolean = false,
+    val hasGpuTop: Boolean = false,
+)
+
+data class DisplayControlSpec(
+    val backlightDir: String? = null,
+    val panelDir: String? = null,
+    val hasHbmMode: Boolean = false,
+    val hasDimmingOn: Boolean = false,
+    val hasAclMode: Boolean = false,
+    val hasCabcMode: Boolean = false,
+    val hasMinVrefresh: Boolean = false,
+    val hasRefreshRate: Boolean = false,
+    val kcalDir: String? = null,
+    val mdnieDir: String? = null,
+) {
+    val hasPanelControls: Boolean
+        get() = hasHbmMode || hasDimmingOn || hasAclMode || hasCabcMode || hasMinVrefresh
+}
+
+data class DevfreqBusSpec(
+    val name: String,
+    val label: String,
+    val basePath: String,
+    val availableFreqsHz: List<Long>,
+    val availableGovernors: List<String>,
+)
+
+data class MiscControlSpec(
+    val hasKsm: Boolean = false,
+    val hasUclamp: Boolean = false,
+    val hasSchedAutogroup: Boolean = false,
+    val hasSchedChildRunsFirst: Boolean = false,
+    val fsyncPath: String? = null,
+    val hasPrintk: Boolean = false,
+    val hasEntropyThresholds: Boolean = false,
+    val hasWbtLat: Boolean = false,
+    val wakelockParams: List<Pair<String, String>> = emptyList(),
 )
 
 enum class VoltageBackend {
@@ -107,6 +145,10 @@ data class KernelBuildDetails(
     val hasCassScheduler: Boolean,
     val hasTcpPlb: Boolean,
     val cmdline: String?,
+    /** `user@host` that compiled the kernel, from /proc/version. */
+    val builder: String? = null,
+    /** Self-reported Wonderful build metadata, null if the kernel doesn't expose it. */
+    val wonderfulBuild: WonderfulBuildInfo? = null,
 )
 
 data class VirtualizationInfo(
@@ -125,6 +167,8 @@ data class FeatureFlags(
     val kernelRelease: String,
     val rootMethod: RootMethod,
     val rootVersion: String?,
+    /** KernelSU kernel<->userspace API level (the "uapi" in `ksud -V`). */
+    val rootUapi: Int? = null,
     val hasKernelSu: Boolean,
     val ksuVersion: String?,
     val hasSusfs: Boolean,
@@ -250,6 +294,9 @@ data class HardwareProfile(
     val deviceInfo: DeviceInfo,
     val batteryHealth: BatteryHealthInfo,
     val ufsHealth: UfsHealthInfo,
+    val displayControl: DisplayControlSpec = DisplayControlSpec(),
+    val devfreqBuses: List<DevfreqBusSpec> = emptyList(),
+    val miscControl: MiscControlSpec = MiscControlSpec(),
 )
 
 object HardwareDetector {
@@ -324,8 +371,21 @@ object HardwareDetector {
                 "/sys/module/kvm/parameters/halt_poll_ns",
                 "/sys/kernel/mm/transparent_hugepage/enabled",
                 "/sys/kernel/mm/lru_gen/enabled",
+                "/sys/kernel/mm/ksm/run",
                 "/proc/sys/net/ipv4/tcp_plb_enabled",
                 "/sys/block/zram0/writeback_limit",
+                "/proc/sys/kernel/sched_util_clamp_min",
+                "/proc/sys/kernel/sched_autogroup_enabled",
+                "/proc/sys/kernel/sched_child_runs_first",
+                "/proc/sys/kernel/printk",
+                "/proc/sys/kernel/random/read_wakeup_threshold",
+                "/sys/kernel/dyn_fsync/Dyn_fsync_active",
+                "/sys/module/sync/parameters/fsync_enabled",
+                "/sys/devices/platform/kcal_ctrl.0/kcal",
+                "/sys/class/mdnie/mdnie/mode",
+                "/sys/block/sda/queue/wbt_lat_usec",
+                "/sys/block/mmcblk0/queue/wbt_lat_usec",
+                "/sys/block/nvme0n1/queue/wbt_lat_usec",
             )
         )
 
@@ -340,12 +400,28 @@ object HardwareDetector {
             else -> null
         }
 
-        // Single batched platform discovery (UFS, BCL, thermal zones, CPU caches)
-        val platformDiscovery = discoverPlatformPaths()
+        // Single batched platform discovery (UFS, BCL, thermal zones, CPU caches, display, devfreq, wakelocks)
+        val platformDiscovery = discoverPlatformPaths(existProbe)
         val ufsDir = platformDiscovery.ufsDir
         val bclDir = platformDiscovery.bclDir
         val thermalZones = platformDiscovery.thermalZones
         val leds = detectLeds()
+
+        val miscControl = MiscControlSpec(
+            hasKsm = "/sys/kernel/mm/ksm/run" in existProbe,
+            hasUclamp = "/proc/sys/kernel/sched_util_clamp_min" in existProbe,
+            hasSchedAutogroup = "/proc/sys/kernel/sched_autogroup_enabled" in existProbe,
+            hasSchedChildRunsFirst = "/proc/sys/kernel/sched_child_runs_first" in existProbe,
+            fsyncPath = when {
+                "/sys/kernel/dyn_fsync/Dyn_fsync_active" in existProbe -> "/sys/kernel/dyn_fsync/Dyn_fsync_active"
+                "/sys/module/sync/parameters/fsync_enabled" in existProbe -> "/sys/module/sync/parameters/fsync_enabled"
+                else -> null
+            },
+            hasPrintk = "/proc/sys/kernel/printk" in existProbe,
+            hasEntropyThresholds = "/proc/sys/kernel/random/read_wakeup_threshold" in existProbe,
+            hasWbtLat = blockDev != null && "/sys/block/$blockDev/queue/wbt_lat_usec" in existProbe,
+            wakelockParams = platformDiscovery.wakelockParams,
+        )
 
         val cpuInfoRaw = RootShell.readFile("/proc/cpuinfo").orEmpty()
         val cpuFeatures = parseCpuFeatures(cpuInfoRaw)
@@ -388,6 +464,9 @@ object HardwareDetector {
             deviceInfo = deviceInfo,
             batteryHealth = batteryHealth,
             ufsHealth = ufsHealth,
+            displayControl = platformDiscovery.displayControl,
+            devfreqBuses = platformDiscovery.devfreqBuses,
+            miscControl = miscControl,
         )
     }
 
@@ -396,9 +475,12 @@ object HardwareDetector {
         val bclDir: String?,
         val thermalZones: List<ThermalZoneSpec>,
         val cpuCaches: List<String>,
+        val displayControl: DisplayControlSpec = DisplayControlSpec(),
+        val devfreqBuses: List<DevfreqBusSpec> = emptyList(),
+        val wakelockParams: List<Pair<String, String>> = emptyList(),
     )
 
-    private suspend fun discoverPlatformPaths(): PlatformDiscovery {
+    private suspend fun discoverPlatformPaths(existProbe: Set<String>): PlatformDiscovery {
         if (!RootShell.isRootAvailable) {
             return PlatformDiscovery(null, null, emptyList(), readLocalCpuCaches())
         }
@@ -406,8 +488,23 @@ object HardwareDetector {
             """
             UFS_DIR=$(ls -d /sys/devices/platform/*.ufs /sys/devices/platform/soc/*.ufshc /sys/bus/platform/drivers/ufshcd-pltfrm/*.ufs 2>/dev/null | head -n 1)
             BCL_DIR=$(ls -d /sys/devices/virtual/mitigation/bcl /sys/devices/platform/*.mitigation 2>/dev/null | head -n 1)
+            BL_DIR=$(ls -d /sys/class/backlight/panel0-backlight /sys/class/backlight/* 2>/dev/null | head -n 1)
+            PANEL_DIR=$(ls -d /sys/class/drm/card0/device/primary-panel /sys/devices/platform/exynos-drm/primary-panel /sys/devices/platform/gs-drm-connector/panel 2>/dev/null | head -n 1)
+            [ -z "${'$'}PANEL_DIR" ] && [ -n "${'$'}BL_DIR" ] && [ -e "${'$'}BL_DIR/device/refresh_rate" ] && PANEL_DIR="${'$'}BL_DIR/device"
             echo "UFS=${'$'}UFS_DIR"
             echo "BCL=${'$'}BCL_DIR"
+            echo "BL=${'$'}BL_DIR"
+            echo "PANEL=${'$'}PANEL_DIR"
+            if [ -n "${'$'}BL_DIR" ]; then
+              [ -e "${'$'}BL_DIR/hbm_mode" ] && echo "DISP=hbm"
+              [ -e "${'$'}BL_DIR/dimming_on" ] && echo "DISP=dimming"
+              [ -e "${'$'}BL_DIR/acl_mode" ] && echo "DISP=acl"
+              [ -e "${'$'}BL_DIR/cabc_mode" ] && echo "DISP=cabc"
+            fi
+            if [ -n "${'$'}PANEL_DIR" ]; then
+              [ -e "${'$'}PANEL_DIR/min_vrefresh" ] && echo "DISP=min_vrefresh"
+              [ -e "${'$'}PANEL_DIR/refresh_rate" ] && echo "DISP=refresh_rate"
+            fi
             COUNT=0
             for z in /sys/class/thermal/thermal_zone*; do
               [ -r "${'$'}z/type" ] && [ -r "${'$'}z/temp" ] || continue
@@ -428,17 +525,44 @@ object HardwareDetector {
               IFS= read -r sz < "${'$'}c/size" 2>/dev/null
               [ -n "${'$'}sz" ] && echo "CACHE=L${'$'}lv ${'$'}tp: ${'$'}sz"
             done
+            DF_CNT=0
+            for d in /sys/class/devfreq/*; do
+              [ -r "${'$'}d/cur_freq" ] && [ -r "${'$'}d/available_frequencies" ] || continue
+              n=${'$'}{d##*/}
+              case "${'$'}n" in
+                *mali*|*gpu*|*kgsl*) continue ;;
+                *mif*|*int*|*disp*|*dsu*|*tpu*|*bci*|*llcc*|*ddr*|*bus*|*cam*|*ufshc*)
+                  af=''; ag=''
+                  IFS= read -r af < "${'$'}d/available_frequencies" 2>/dev/null
+                  IFS= read -r ag < "${'$'}d/available_governors" 2>/dev/null
+                  [ -n "${'$'}af" ] && echo "DF=${'$'}n|${'$'}d|${'$'}af|${'$'}ag"
+                  DF_CNT=$((DF_CNT + 1))
+                  [ "${'$'}DF_CNT" -ge 6 ] && break
+                  ;;
+              esac
+            done
+            for w in /sys/module/wakeup/parameters/enable_*_ws; do
+              [ -r "${'$'}w" ] && echo "WL=${'$'}w"
+            done
             """.trimIndent()
         ).stdout
 
         var ufs: String? = null
         var bcl: String? = null
+        var blDir: String? = null
+        var panelDir: String? = null
+        val dispFlags = mutableSetOf<String>()
         val tzs = mutableListOf<ThermalZoneSpec>()
         val caches = mutableListOf<String>()
+        val devfreqs = mutableListOf<DevfreqBusSpec>()
+        val wakelocks = mutableListOf<Pair<String, String>>()
         for (line in out.lineSequence()) {
             when {
                 line.startsWith("UFS=") -> ufs = line.removePrefix("UFS=").trim().takeIf { it.isNotEmpty() }
                 line.startsWith("BCL=") -> bcl = line.removePrefix("BCL=").trim().takeIf { it.isNotEmpty() }
+                line.startsWith("BL=") -> blDir = line.removePrefix("BL=").trim().takeIf { it.isNotEmpty() }
+                line.startsWith("PANEL=") -> panelDir = line.removePrefix("PANEL=").trim().takeIf { it.isNotEmpty() }
+                line.startsWith("DISP=") -> dispFlags += line.removePrefix("DISP=").trim()
                 line.startsWith("TZ=") -> {
                     val rest = line.removePrefix("TZ=")
                     val sep = rest.indexOf('|')
@@ -450,9 +574,60 @@ object HardwareDetector {
                     val c = line.removePrefix("CACHE=").trim()
                     if (c.isNotEmpty()) caches += c
                 }
+                line.startsWith("DF=") -> {
+                    val parts = line.removePrefix("DF=").split('|')
+                    if (parts.size >= 4) {
+                        val name = parts[0]
+                        val path = parts[1]
+                        val freqs = parts[2].trim().split(Regex("\\s+")).mapNotNull { it.toLongOrNull() }.sorted().distinct()
+                        val govs = parts[3].trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                        if (freqs.size >= 2) {
+                            devfreqs += DevfreqBusSpec(name, prettifyDevfreqName(name), path, freqs, govs)
+                        }
+                    }
+                }
+                line.startsWith("WL=") -> {
+                    val path = line.removePrefix("WL=").trim()
+                    val base = path.substringAfterLast('/')
+                        .removePrefix("enable_")
+                        .removeSuffix("_ws")
+                        .replace('_', ' ')
+                        .replaceFirstChar { it.uppercase() }
+                    if (base.isNotEmpty()) wakelocks += base to path
+                }
             }
         }
-        return PlatformDiscovery(ufs, bcl, tzs, caches.distinct())
+        val displayCtrl = DisplayControlSpec(
+            backlightDir = blDir,
+            panelDir = panelDir,
+            hasHbmMode = "hbm" in dispFlags,
+            hasDimmingOn = "dimming" in dispFlags,
+            hasAclMode = "acl" in dispFlags,
+            hasCabcMode = "cabc" in dispFlags,
+            hasMinVrefresh = "min_vrefresh" in dispFlags,
+            hasRefreshRate = "refresh_rate" in dispFlags,
+            kcalDir = if ("/sys/devices/platform/kcal_ctrl.0/kcal" in existProbe) "/sys/devices/platform/kcal_ctrl.0" else null,
+            mdnieDir = if ("/sys/class/mdnie/mdnie/mode" in existProbe) "/sys/class/mdnie/mdnie" else null,
+        )
+        return PlatformDiscovery(ufs, bcl, tzs, caches.distinct(), displayCtrl, devfreqs, wakelocks)
+    }
+
+    private fun prettifyDevfreqName(raw: String): String {
+        val lo = raw.lowercase()
+        return when {
+            "mif" in lo -> "Memory Bus (MIF)"
+            "intcam" in lo -> "Camera Bus (INTCAM)"
+            "int" in lo -> "Interconnect (INT)"
+            "disp" in lo -> "Display Bus (DISP)"
+            "dsu" in lo -> "DSU / L3 Cache"
+            "tpu" in lo -> "Edge TPU"
+            "bci" in lo -> "Bus Cache (BCI)"
+            "llcc" in lo -> "Last-Level Cache (LLCC)"
+            "ddr" in lo -> "DDR Memory"
+            "cam" in lo -> "Camera Bus"
+            "ufshc" in lo -> "UFS Controller"
+            else -> raw.substringAfterLast('.').ifBlank { raw }
+        }
     }
 
     private fun readLocalCpuCaches(): List<String> {
@@ -546,6 +721,8 @@ object HardwareDetector {
                 "$d/scaling_max_freq",
                 "$d/available_frequencies",
                 "$d/capacity_headroom",
+                "$d/capacity_history_depth",
+                "$d/gpu_top",
                 "$d/power_policy",
                 "$d/max_clock",
                 "$d/dvfs_table",
@@ -574,6 +751,8 @@ object HardwareDetector {
                     availableGovernors = govs,
                     hasHeadroom = "$dir/capacity_headroom" in present,
                     hasPowerPolicy = "$dir/power_policy" in present,
+                    hasHistoryDepth = "$dir/capacity_history_depth" in present,
+                    hasGpuTop = "$dir/gpu_top" in present,
                 )
             }
             if ("$dir/max_clock" in present && "$dir/dvfs_table" in present) {
@@ -801,7 +980,12 @@ object HardwareDetector {
             else -> RootMethod.SU_OTHER to suV.ifBlank { null }
         }
 
-        val isWonderful = hasWonderfulSysfs || kernelRelease.contains("Wonderful", ignoreCase = true)
+        val wonderfulBuild = WonderfulBuildInfo.read()
+        val isWonderful = hasWonderfulSysfs || wonderfulBuild != null ||
+            kernelRelease.contains("Wonderful", ignoreCase = true)
+        val (cleanRootVersion, rootUapi) = parseRootVersion(rootVersion)
+        val builder = Regex("""^Linux version \S+ \(([^)\s]+@[^)\s]+)\)""").find(procVersion)
+            ?.groupValues?.get(1)
         val compiler = parseCompiler(procVersion)
         val buildDate = utsVersion?.replace(Regex("^#\\d+\\s+(SMP\\s+)?(PREEMPT\\s+)?"), "")?.trim()
             ?.takeIf { it.isNotBlank() }
@@ -840,14 +1024,17 @@ object HardwareDetector {
             hasCassScheduler = kv["CFG_CASS"] == "1" || isWonderful,
             hasTcpPlb = "/proc/sys/net/ipv4/tcp_plb_enabled" in existProbe,
             cmdline = cmdline,
+            builder = builder,
+            wonderfulBuild = wonderfulBuild,
         )
 
         return FeatureFlags(
             kernelRelease = kernelRelease,
             rootMethod = rootMethod,
-            rootVersion = rootVersion,
+            rootVersion = cleanRootVersion,
+            rootUapi = rootUapi,
             hasKernelSu = hasKsu,
-            ksuVersion = ksudV ?: if (hasKsu && isWonderful) "v3.4.2" else null,
+            ksuVersion = parseRootVersion(ksudV).first ?: if (hasKsu && isWonderful) "v3.4.2" else null,
             hasSusfs = susVer != null || kv["CFG_SUSFS"] == "1",
             susfsVersion = susVer ?: if (kv["CFG_SUSFS"] == "1") "v2.4.0" else null,
             hasNoMount = nmVer != null || kv["CFG_NM"] == "1",

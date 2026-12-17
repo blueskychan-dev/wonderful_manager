@@ -7,7 +7,31 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,6 +104,7 @@ private data class NavTab(
     val label: String,
     val title: String,
     val icon: ImageVector,
+    val selectedIcon: ImageVector,
 )
 
 class MainActivity : ComponentActivity() {
@@ -184,45 +209,75 @@ private fun WonderfulApp(vm: MainViewModel) {
 
     val tabs = remember {
         listOf(
-            NavTab("Overview", "Wonderful Manager", Icons.Rounded.Dashboard),
-            NavTab("Device", "Device Info", Icons.Rounded.PhoneAndroid),
-            NavTab("Tune", "CPU, GPU & Voltage", Icons.Rounded.Tune),
-            NavTab("Power", "Power & Health", Icons.Rounded.BatteryChargingFull),
-            NavTab("System", "System & Flasher", Icons.Rounded.Settings),
+            NavTab("Overview", "Wonderful", Icons.Outlined.Dashboard, Icons.Filled.Dashboard),
+            NavTab("Device", "Device", Icons.Outlined.PhoneAndroid, Icons.Filled.PhoneAndroid),
+            NavTab("Tune", "Tune", Icons.Outlined.Tune, Icons.Filled.Tune),
+            NavTab("Power", "Power", Icons.Outlined.BatteryChargingFull, Icons.Filled.BatteryChargingFull),
+            NavTab("System", "System", Icons.Outlined.Settings, Icons.Filled.Settings),
         )
     }
 
+    // One scroll behaviour per tab so each keeps its own collapsed state.
+    val scrollBehaviors = tabs.map { TopAppBarDefaults.exitUntilCollapsedScrollBehavior() }
+    val scrollBehavior = scrollBehaviors[selectedTab]
+    var overflowOpen by remember { mutableStateOf(false) }
+
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            TopAppBar(
+            LargeTopAppBar(
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (selectedTab == 0) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_wonderful_logo),
-                                contentDescription = "Wonderful Manager",
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(8.dp)),
+                            Icon(
+                                painter = painterResource(R.drawable.ic_wonderful_mark),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp),
                             )
                         }
                         Text(
                             text = tabs[selectedTab].title,
-                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showAbout = true }) {
-                        Icon(Icons.Outlined.Info, contentDescription = "About & Credits")
-                    }
                     IconButton(onClick = { vm.refreshHardware() }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
                     }
+                    Box {
+                        IconButton(onClick = { overflowOpen = true }) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
+                        }
+                        DropdownMenu(
+                            expanded = overflowOpen,
+                            onDismissRequest = { overflowOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Import profile") },
+                                leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                                onClick = { overflowOpen = false; launchImport() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Export profile") },
+                                leadingIcon = { Icon(Icons.Rounded.Upload, contentDescription = null) },
+                                onClick = { overflowOpen = false; launchExport() },
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("About") },
+                                leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+                                onClick = { overflowOpen = false; showAbout = true },
+                            )
+                        }
+                    }
                 },
+                scrollBehavior = scrollBehavior,
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -232,14 +287,13 @@ private fun WonderfulApp(vm: MainViewModel) {
                     NavigationBarItem(
                         selected = selectedTab == idx,
                         onClick = { selectedTab = idx },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = {
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
+                        icon = {
+                            Icon(
+                                if (selectedTab == idx) tab.selectedIcon else tab.icon,
+                                contentDescription = null,
                             )
                         },
+                        label = { Text(text = tab.label, maxLines = 1) },
                     )
                 }
             }
@@ -253,7 +307,17 @@ private fun WonderfulApp(vm: MainViewModel) {
             if (state.loading && state.profile == null) {
                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
             } else {
-                when (selectedTab) {
+                // M3 fade-through between top-level destinations.
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = {
+                        (fadeIn(tween(210, delayMillis = 90)) +
+                            scaleIn(tween(210, delayMillis = 90), initialScale = 0.92f))
+                            .togetherWith(fadeOut(tween(90)))
+                    },
+                    label = "tab",
+                ) { tab ->
+                when (tab) {
                     0 -> OverviewScreen(
                         state = state,
                         onApplyProfile = vm::applyProfile,
@@ -266,6 +330,8 @@ private fun WonderfulApp(vm: MainViewModel) {
                     1 -> DeviceScreen(
                         state = state,
                         onCopiedReport = vm::showToast,
+                        onRevealIdentifiers = vm::revealIdentifiers,
+                        onHideIdentifiers = vm::hideIdentifiers,
                     )
                     2 -> TuneScreen(
                         state = state,
@@ -299,6 +365,7 @@ private fun WonderfulApp(vm: MainViewModel) {
                         onClearSaved = vm::clearSavedSettings,
                     )
                 }
+                }
             }
         }
     }
@@ -324,8 +391,7 @@ private fun ProfileImportDialog(
         title = {
             Text(
                 text = "Import Profile",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.headlineSmall,
             )
         },
         text = {
@@ -346,7 +412,7 @@ private fun ProfileImportDialog(
 
                 if (preview.deviceMismatch) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.errorContainer,
                     ) {
                         Row(

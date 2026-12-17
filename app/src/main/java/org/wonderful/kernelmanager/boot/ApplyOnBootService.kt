@@ -106,7 +106,7 @@ class ApplyOnBootService : Service() {
     private fun buildNotification(text: String): Notification =
         Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_wonderful_mono)
-            .setContentTitle("Wonderful Manager")
+            .setContentTitle("Wonderful Kernel Manager")
             .setContentText(text)
             .setOnlyAlertOnce(true)
             .build()

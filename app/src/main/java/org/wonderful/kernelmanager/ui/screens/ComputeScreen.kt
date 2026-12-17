@@ -42,7 +42,7 @@ fun ComputeScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -78,7 +78,6 @@ fun ComputeScreen(
                         Text(
                             text = "${spec.label} • CPU ${spec.affectedCpus}",
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
                         )
                         Text(
                             text = formatKhz(live?.curKhz ?: 0L),
@@ -188,7 +187,6 @@ fun ComputeScreen(
                         Text(
                             text = if (hw.gpu.backend == GpuBackend.PIXEL_MALI) "Pixel Mali GPU" else "Exynos Mali GPU",
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
                         )
                         Text(
                             text = formatKhz(gpu?.curKhz ?: 0L) +

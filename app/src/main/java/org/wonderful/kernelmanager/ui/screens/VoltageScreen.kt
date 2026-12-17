@@ -83,7 +83,7 @@ fun VoltageScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (voltSpec.backend == VoltageBackend.NONE) {
@@ -123,7 +123,6 @@ fun VoltageScreen(
                             "Exynos ACPM Voltage Margins"
                         },
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
                     InfoTipButton(tip = SettingTips.voltageMargins)
@@ -151,7 +150,7 @@ fun VoltageScreen(
                 OutlinedButton(
                     onClick = onResetAll,
                     enabled = state.hasRoot,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.medium,
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error,
                     ),
@@ -235,7 +234,6 @@ private fun VoltageDomainCard(
                 text = MainViewModel.formatMv(shownUv),
                 style = MaterialTheme.typography.titleMedium,
                 fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
                 color = when {
                     shownUv < 0 -> MaterialTheme.colorScheme.primary
                     shownUv > 0 -> MaterialTheme.colorScheme.error
@@ -311,7 +309,7 @@ private fun VoltageDomainCard(
                 domain.fvTablePath?.let { fvPath ->
                     FilledTonalButton(
                         onClick = { onInspectFvTable(domain.id, fvPath) },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = MaterialTheme.shapes.small,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     ) {
                         Text("FV / ECT Table", style = MaterialTheme.typography.labelMedium)

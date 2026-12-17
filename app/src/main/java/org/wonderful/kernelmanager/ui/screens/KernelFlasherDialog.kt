@@ -90,7 +90,6 @@ fun KernelFlasherDialog(
                     FlashStage.IDLE -> "Kernel Flasher"
                 },
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
             )
         },
         text = {
@@ -100,8 +99,8 @@ fun KernelFlasherDialog(
             ) {
                 if (flashState.stage == FlashStage.CONFIRM && inspect != null) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
                     ) {
                         Column(
                             modifier = Modifier
@@ -112,7 +111,6 @@ fun KernelFlasherDialog(
                             Text(
                                 text = inspect.displayName,
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
                             )
                             inspect.kernelString?.let {
                                 Text(
@@ -145,7 +143,7 @@ fun KernelFlasherDialog(
 
                     if (!inspect.deviceMatchesCurrent) {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.medium,
                             color = MaterialTheme.colorScheme.errorContainer,
                         ) {
                             Row(
@@ -173,7 +171,7 @@ fun KernelFlasherDialog(
                     OutlinedButton(
                         onClick = onBackupFirst,
                         enabled = hasRoot,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Backup current boot partitions first")
@@ -201,7 +199,7 @@ fun KernelFlasherDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 120.dp, max = 300.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(MaterialTheme.shapes.medium)
                             .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                             .verticalScroll(scrollState)
                             .padding(10.dp),

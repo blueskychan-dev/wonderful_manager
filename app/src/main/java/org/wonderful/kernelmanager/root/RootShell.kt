@@ -246,24 +246,16 @@ object RootShell {
     }
 
     /**
-     * Writes a sysfs value with minimal overhead (skips `chmod` unless the
-     * initial write fails, and uses built-in `echo` when safe).
+     * Writes a sysfs or `/proc/sys/` node with minimal overhead.
+     * Falls back to `sysctl -w` for `/proc/sys/` paths and `chmod 0644` if needed.
      */
-    suspend fun writeFile(path: String, value: String): Boolean {
-        if (!isRootAvailable) return false
-        val qPath = shellQuote(path)
-        val writeExpr = if (value.startsWith("-")) {
-            "printf '%s' ${shellQuote(value)} > $qPath"
-        } else {
-            "echo ${shellQuote(value)} > $qPath"
-        }
-        val res = exec("($writeExpr) 2>/dev/null || { chmod 0644 $qPath 2>/dev/null; $writeExpr; }")
-        return res.ok
-    }
+    suspend fun writeFile(path: String, value: String): Boolean =
+        writeAndReadFile(path, value).first
 
     /**
-     * Writes a sysfs node and reads back its new single-line value in one single
-     * round-trip — makes interactive controls (UV sliders, toggles) feel instant.
+     * Writes a sysfs / procctl node and reads back its new single-line value in
+     * one shell round-trip. For `/proc/sys/` nodes, automatically falls back to
+     * `sysctl -w` if direct redirection fails or does not take effect.
      */
     suspend fun writeAndReadFile(path: String, value: String): Pair<Boolean, String?> {
         if (!isRootAvailable) return false to null
@@ -273,11 +265,37 @@ object RootShell {
         } else {
             "echo ${shellQuote(value)} > $qPath"
         }
-        val cmd = "(($writeExpr) 2>/dev/null || { chmod 0644 $qPath 2>/dev/null; $writeExpr; }) && { _v=''; IFS= read -r _v < $qPath 2>/dev/null; echo \"V:\$_v\"; }"
+        val sysctlFallback = if (path.startsWith("/proc/sys/")) {
+            val key = path.removePrefix("/proc/sys/").replace('/', '.')
+            "sysctl -w ${shellQuote("$key=$value")} >/dev/null 2>&1"
+        } else {
+            null
+        }
+        val attemptChain = buildString {
+            append("(($writeExpr) 2>/dev/null")
+            if (sysctlFallback != null) {
+                append(" || $sysctlFallback")
+            }
+            append(" || { chmod 0644 $qPath 2>/dev/null; $writeExpr; })")
+        }
+        val cmd = if (sysctlFallback != null) {
+            """
+            _ok=0
+            $attemptChain && _ok=1
+            _v=''; IFS= read -r _v < $qPath 2>/dev/null
+            if [ "${'$'}_v" != ${shellQuote(value)} ]; then
+              $sysctlFallback && _ok=1
+              _v=''; IFS= read -r _v < $qPath 2>/dev/null
+            fi
+            echo "V:${'$'}_v"
+            [ "${'$'}_ok" = "1" ]
+            """.trimIndent()
+        } else {
+            "$attemptChain && { _v=''; IFS= read -r _v < $qPath 2>/dev/null; echo \"V:\$_v\"; }"
+        }
         val res = exec(cmd)
-        if (!res.ok) return false to null
         val line = res.stdout.lineSequence().lastOrNull { it.startsWith("V:") }?.substring(2)?.trim()
-        return true to line
+        return res.ok to line
     }
 
     fun shellQuote(arg: String): String = "'" + arg.replace("'", "'\\''") + "'"

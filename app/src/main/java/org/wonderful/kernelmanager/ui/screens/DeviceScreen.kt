@@ -3,7 +3,10 @@ package org.wonderful.kernelmanager.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,33 +15,33 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeveloperBoard
-import androidx.compose.material.icons.rounded.DisplaySettings
 import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.LayersClear
-import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.SdStorage
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Sensors
-import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,51 +49,67 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.wonderful.kernelmanager.R
+import org.wonderful.kernelmanager.hardware.DeviceIdentifiers
+import org.wonderful.kernelmanager.hardware.DeviceInfo
+import org.wonderful.kernelmanager.hardware.FeatureFlags
 import org.wonderful.kernelmanager.hardware.HardwareProfile
 import org.wonderful.kernelmanager.hardware.RootMethod
 import org.wonderful.kernelmanager.ui.MainUiState
+import org.wonderful.kernelmanager.ui.components.ChannelBadge
 import org.wonderful.kernelmanager.ui.components.InfoKeyValueRow
 import org.wonderful.kernelmanager.ui.components.SectionHeader
 import org.wonderful.kernelmanager.ui.components.StatusPill
 import org.wonderful.kernelmanager.ui.components.TonalCard
 import org.wonderful.kernelmanager.ui.components.formatKhz
 import org.wonderful.kernelmanager.ui.components.formatUptime
+import org.wonderful.kernelmanager.ui.components.rootLabel
 import org.wonderful.kernelmanager.ui.components.rootMethodPainter
 
 private enum class DeviceCategory(val label: String) {
     ALL("All"),
     HARDWARE("Hardware"),
-    OS("OS & Boot"),
-    KERNEL("Kernel & Virt"),
+    PRIVATE("Identifiers"),
+    OS("Software"),
+    KERNEL("Kernel"),
     HEALTH("Health"),
     SENSORS("Sensors"),
 }
+
+private val AndroidGreen = Color(0xFF3DDC84)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DeviceScreen(
     state: MainUiState,
     onCopiedReport: (String) -> Unit,
+    onRevealIdentifiers: () -> Unit,
+    onHideIdentifiers: () -> Unit,
 ) {
     val hw = state.profile ?: return
     val snap = state.snapshot
     val dev = hw.deviceInfo
-    val build = hw.features.build
-    val virt = hw.features.virtualization
+    val features = hw.features
+    val build = features.build
+    val virt = features.virtualization
     val bat = hw.batteryHealth
     val ufs = hw.ufsHealth
+    val hasRoot = state.hasRoot
+    val identifiers = state.identifiers
+    val identifiersLoading = state.identifiersLoading
     val context = LocalContext.current
 
-    var category by remember { mutableStateOf(DeviceCategory.ALL) }
+    var category by rememberSaveable { mutableStateOf(DeviceCategory.ALL) }
     var showAllFeatures by remember { mutableStateOf(false) }
     var showFingerprint by remember { mutableStateOf(false) }
     var showCmdline by remember { mutableStateOf(false) }
@@ -98,191 +117,146 @@ fun DeviceScreen(
 
     fun visible(target: DeviceCategory) = category == DeviceCategory.ALL || category == target
 
+    val copyText: (String, String) -> Unit = { label, text ->
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        onCopiedReport("$label copied")
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Header + Copy Spec Report
-        item {
-            TonalCard(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "${dev.manufacturer} ${dev.model}",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "${dev.codename} • ${dev.socName} • Android ${dev.androidRelease} (API ${dev.sdkInt})",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            val report = buildSpecReport(hw, state)
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("Wonderful Device Specs", report))
-                            onCopiedReport("Copied full device specs to clipboard")
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Copy", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    for (cat in DeviceCategory.entries) {
-                        FilterChip(
-                            selected = category == cat,
-                            onClick = { category = cat },
-                            label = { Text(cat.label) },
-                        )
-                    }
+        item(key = "header") {
+            DeviceHeaderCard(
+                dev = dev,
+                onCopyReport = { copyText("Device report", buildSpecReport(hw, state)) },
+            )
+        }
+
+        item(key = "categories") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (cat in DeviceCategory.entries) {
+                    FilterChip(
+                        selected = category == cat,
+                        onClick = { category = cat },
+                        label = { Text(cat.label) },
+                    )
                 }
             }
         }
 
-        // 1. Hardware & SoC Identity
         if (visible(DeviceCategory.HARDWARE)) {
-            item { SectionHeader("Device & Silicon Identity", icon = Icons.Rounded.PhoneAndroid) }
-            item {
+            item(key = "h-id") { SectionHeader("Device") }
+            item(key = "c-id") {
                 TonalCard {
-                    InfoKeyValueRow("Model", "${dev.manufacturer} ${dev.model} (${dev.brand})")
-                    InfoKeyValueRow("Codename / Product", "${dev.codename} / ${dev.product}", monospace = true)
-                    InfoKeyValueRow("Board / Hardware", "${dev.board} / ${dev.hardware}", monospace = true)
+                    InfoKeyValueRow("Model", "${dev.manufacturer} ${dev.model}")
+                    InfoKeyValueRow("Brand", dev.brand)
+                    InfoKeyValueRow("Codename", dev.codename, monospace = true)
+                    InfoKeyValueRow("Product", dev.product, monospace = true)
+                    InfoKeyValueRow("Board / hardware", "${dev.board} / ${dev.hardware}", monospace = true)
                     dev.hardwareRevision?.let { InfoKeyValueRow("Hardware revision", it, monospace = true) }
                     InfoKeyValueRow("SoC", dev.socName)
-                    InfoKeyValueRow("Supported ABIs", dev.abiList, monospace = true)
-                    InfoKeyValueRow("Kernel page size", "${dev.pageSizeKb} KB", monospace = true)
-                    dev.gpuDriver?.let { InfoKeyValueRow("EGL / GPU driver", it, monospace = true) }
-                    dev.vulkanVersion?.let { InfoKeyValueRow("Vulkan API", it, monospace = true) }
+                    InfoKeyValueRow("ABIs", dev.abiList, monospace = true)
+                    InfoKeyValueRow("Page size", "${dev.pageSizeKb} KB", monospace = true)
+                    dev.gpuDriver?.let { InfoKeyValueRow("GPU driver", it, monospace = true) }
+                    dev.vulkanVersion?.let { InfoKeyValueRow("Vulkan", it, monospace = true) }
                 }
             }
 
-            // CPU Topology & ISA
-            item { SectionHeader("CPU Topology & ISA", icon = Icons.Rounded.Memory) }
-            item {
+            item(key = "h-cpu") { SectionHeader("CPU") }
+            item(key = "c-cpu") {
                 TonalCard {
-                    InfoKeyValueRow("Logical cores", "${dev.cpuCores} cores (${build.arch})", monospace = true)
-                    snap?.loadAvg?.let { InfoKeyValueRow("Load avg (1/5/15m)", it, monospace = true) }
+                    InfoKeyValueRow("Cores", "${dev.cpuCores} (${build.arch})", monospace = true)
+                    snap?.loadAvg?.let { InfoKeyValueRow("Load 1/5/15 min", it, monospace = true) }
                     InfoKeyValueRow(
-                        "Uptime / Deep sleep",
+                        "Uptime / deep sleep",
                         "${formatUptime(dev.uptimeMs)} / ${formatUptime(dev.deepSleepMs)}",
                         monospace = true,
                     )
                     if (hw.clusters.isNotEmpty()) {
                         HorizontalDivider()
                         for (c in hw.clusters) {
-                            val minF = formatKhz(c.availableFreqsKhz.firstOrNull() ?: 0L)
-                            val maxF = formatKhz(c.availableFreqsKhz.lastOrNull() ?: 0L)
                             InfoKeyValueRow(
-                                label = "${c.label} (CPU ${c.affectedCpus})",
-                                value = "$minF – $maxF",
+                                label = "${c.label} (${c.affectedCpus})",
+                                value = "${formatKhz(c.availableFreqsKhz.firstOrNull() ?: 0L)} – " +
+                                    formatKhz(c.availableFreqsKhz.lastOrNull() ?: 0L),
                                 monospace = true,
                             )
                         }
                     }
                     if (dev.cpuCaches.isNotEmpty()) {
                         HorizontalDivider()
-                        InfoKeyValueRow("CPU caches", dev.cpuCaches.joinToString(" • "), monospace = true)
+                        InfoKeyValueRow("Caches", dev.cpuCaches.joinToString(" · "), monospace = true)
                     }
                     if (dev.cpuFeatures.isNotEmpty()) {
                         HorizontalDivider()
                         val keyFlags = listOf("atomics", "paca", "pacg", "sve", "sve2", "aes", "sha2", "asimddp", "i8mm", "bf16", "bti", "mte")
-                        val presentKey = keyFlags.filter { k -> dev.cpuFeatures.any { it.equals(k, ignoreCase = true) } }
-                        if (presentKey.isNotEmpty()) {
+                        val present = keyFlags.filter { k -> dev.cpuFeatures.any { it.equals(k, ignoreCase = true) } }
+                        if (present.isNotEmpty()) {
                             FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                for (flag in presentKey) {
-                                    StatusPill(label = flag.uppercase(), active = true)
-                                }
+                                for (flag in present) StatusPill(label = flag.uppercase(), active = true)
                             }
                         }
-                        TextButton(
-                            onClick = { showAllFeatures = !showAllFeatures },
-                            contentPadding = PaddingValues(0.dp),
-                        ) {
-                            Text(if (showAllFeatures) "Hide full ISA flags" else "Show all ${dev.cpuFeatures.size} ISA flags")
+                        TextButton(onClick = { showAllFeatures = !showAllFeatures }) {
+                            Text(if (showAllFeatures) "Hide ISA flags" else "Show all ${dev.cpuFeatures.size} ISA flags")
                         }
-                        if (showAllFeatures) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            ) {
-                                Text(
-                                    text = dev.cpuFeatures.joinToString(" "),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    modifier = Modifier.padding(10.dp),
-                                )
-                            }
-                        }
+                        if (showAllFeatures) CodeBlock(dev.cpuFeatures.joinToString(" "))
                     }
                 }
             }
 
-            // Display
-            item { SectionHeader("Display", icon = Icons.Rounded.DisplaySettings) }
-            item {
+            item(key = "h-disp") { SectionHeader("Display") }
+            item(key = "c-disp") {
                 TonalCard {
                     InfoKeyValueRow("Active mode", dev.displaySummary, monospace = true)
                     dev.displayModes?.let { InfoKeyValueRow("Refresh rates", it, monospace = true) }
-                    dev.hdrCapabilities?.let { InfoKeyValueRow("HDR support", it) }
-                    InfoKeyValueRow("Wide color gamut", if (dev.wideColorGamut) "Supported (P3)" else "Standard sRGB")
+                    dev.hdrCapabilities?.let { InfoKeyValueRow("HDR", it) }
+                    InfoKeyValueRow("Wide color", if (dev.wideColorGamut) "Display P3" else "sRGB")
                 }
             }
 
-            // Memory & Storage
-            item { SectionHeader("Memory & Partitions", icon = Icons.Rounded.SdStorage) }
-            item {
+            item(key = "h-mem") { SectionHeader("Memory & storage") }
+            item(key = "c-mem") {
                 TonalCard {
                     val ramTotal = (snap?.ramTotalMb ?: dev.ramTotalMb).coerceAtLeast(1L)
                     val ramUsed = snap?.ramUsedMb ?: 0L
-                    InfoKeyValueRow("Physical RAM", "$ramUsed / $ramTotal MB", monospace = true)
+                    InfoKeyValueRow("RAM", "$ramUsed / $ramTotal MB", monospace = true)
                     LinearProgressIndicator(
                         progress = { (ramUsed.toFloat() / ramTotal.toFloat()).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (snap != null && (snap.ramAvailMb > 0L || snap.ramCachedMb > 0L)) {
-                        InfoKeyValueRow(
-                            "Available / Cached",
-                            "${snap.ramAvailMb} MB / ${snap.ramCachedMb} MB",
-                            monospace = true,
-                        )
+                        InfoKeyValueRow("Available / cached", "${snap.ramAvailMb} / ${snap.ramCachedMb} MB", monospace = true)
                     }
                     snap?.system?.let { sys ->
                         InfoKeyValueRow(
-                            "ZRAM swap",
-                            if (sys.zramTotalMb > 0L) "${sys.zramUsedMb} / ${sys.zramTotalMb} MB (${sys.zramAlgo})" else "Off / Unavailable",
+                            "ZRAM",
+                            if (sys.zramTotalMb > 0L) "${sys.zramUsedMb} / ${sys.zramTotalMb} MB (${sys.zramAlgo})" else "Off",
                             monospace = true,
                         )
                     }
                     HorizontalDivider()
                     val dataFrac = if (dev.storageTotalGb > 0f) (dev.storageUsedGb / dev.storageTotalGb).coerceIn(0f, 1f) else 0f
                     InfoKeyValueRow(
-                        "Userdata (/data)",
-                        String.format("%.1f / %.1f GB (%.0f%%)", dev.storageUsedGb, dev.storageTotalGb, dataFrac * 100f),
+                        "Data",
+                        String.format("%.1f / %.1f GB", dev.storageUsedGb, dev.storageTotalGb),
                         monospace = true,
                     )
                     LinearProgressIndicator(progress = { dataFrac }, modifier = Modifier.fillMaxWidth())
                     if (dev.systemTotalGb > 0f) {
-                        val sysFrac = (dev.systemUsedGb / dev.systemTotalGb).coerceIn(0f, 1f)
                         InfoKeyValueRow(
-                            "System (/)",
-                            String.format("%.2f / %.2f GB (%.0f%%)", dev.systemUsedGb, dev.systemTotalGb, sysFrac * 100f),
+                            "System",
+                            String.format("%.2f / %.2f GB", dev.systemUsedGb, dev.systemTotalGb),
                             monospace = true,
                         )
                     }
@@ -290,292 +264,163 @@ fun DeviceScreen(
             }
         }
 
-        // 2. OS & Boot Security
+        if (visible(DeviceCategory.PRIVATE)) {
+            item(key = "h-private") { SectionHeader("Identifiers") }
+            item(key = "c-private") {
+                IdentifiersCard(
+                    identifiers = identifiers,
+                    loading = identifiersLoading,
+                    hasRoot = hasRoot,
+                    onReveal = onRevealIdentifiers,
+                    onHide = onHideIdentifiers,
+                    onCopy = copyText,
+                )
+            }
+        }
+
         if (visible(DeviceCategory.OS)) {
-            item { SectionHeader("Android OS & Boot Security", icon = Icons.Rounded.Security) }
-            item {
+            item(key = "h-os") { SectionHeader("Software") }
+            item(key = "c-os") {
                 TonalCard {
-                    InfoKeyValueRow("Android version", "Android ${dev.androidRelease} (SDK ${dev.sdkInt})")
+                    InfoKeyValueRow("Android", "${dev.androidRelease} (API ${dev.sdkInt})")
                     InfoKeyValueRow("Security patch", dev.securityPatch, monospace = true)
-                    InfoKeyValueRow("Build ID / Display", "${dev.buildId} • ${dev.buildDisplay}", monospace = true)
-                    InfoKeyValueRow("Build type / tags", "${dev.buildType} / ${dev.buildTags}", monospace = true)
+                    InfoKeyValueRow("Build", dev.buildDisplay, monospace = true)
+                    InfoKeyValueRow("Build ID", dev.buildId, monospace = true)
+                    InfoKeyValueRow("Type / tags", "${dev.buildType} / ${dev.buildTags}", monospace = true)
                     InfoKeyValueRow("Bootloader", dev.bootloader, monospace = true)
-                    InfoKeyValueRow("Baseband / Radio", dev.baseband, monospace = true)
-                    HorizontalDivider()
-                    dev.activeSlot?.let { InfoKeyValueRow("Active A/B slot", it, monospace = true) }
-                    InfoKeyValueRow("SELinux", dev.selinuxMode ?: "Restricted (needs root)")
-                    dev.verifiedBootState?.let { InfoKeyValueRow("Verified Boot", it) }
+                    InfoKeyValueRow("Baseband", dev.baseband, monospace = true)
+                }
+            }
+            item(key = "h-boot") { SectionHeader("Boot & security") }
+            item(key = "c-boot") {
+                TonalCard {
+                    dev.activeSlot?.let { InfoKeyValueRow("Active slot", it, monospace = true) }
+                    InfoKeyValueRow("SELinux", dev.selinuxMode ?: "Needs root")
+                    dev.verifiedBootState?.let { InfoKeyValueRow("Verified boot", it) }
                     dev.verityMode?.let { InfoKeyValueRow("dm-verity", it) }
-                    dev.bootloaderLockState?.let { InfoKeyValueRow("Bootloader lock", it) }
+                    dev.bootloaderLockState?.let { InfoKeyValueRow("Bootloader", it) }
                     dev.encryptionState?.let { InfoKeyValueRow("Encryption", it) }
                     dev.trebleEnabled?.let {
                         val vndk = dev.vndkVersion?.let { v -> " (VNDK $v)" }.orEmpty()
-                        InfoKeyValueRow("Project Treble", (if (it) "Supported" else "No") + vndk)
+                        InfoKeyValueRow("Treble", (if (it) "Supported" else "No") + vndk)
                     }
-                    TextButton(
-                        onClick = { showFingerprint = !showFingerprint },
-                        contentPadding = PaddingValues(0.dp),
-                    ) {
-                        Text(if (showFingerprint) "Hide build fingerprint" else "Show build fingerprint")
+                    TextButton(onClick = { showFingerprint = !showFingerprint }) {
+                        Text(if (showFingerprint) "Hide fingerprint" else "Show build fingerprint")
                     }
-                    if (showFingerprint) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        ) {
-                            Text(
-                                text = dev.fingerprint,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                modifier = Modifier.padding(10.dp),
-                            )
-                        }
-                    }
+                    if (showFingerprint) CodeBlock(dev.fingerprint)
                 }
             }
         }
 
-        // 3. Kernel, Root Manager & Virtualization (KVM / pKVM / iDroid readiness)
         if (visible(DeviceCategory.KERNEL)) {
-            item { SectionHeader("Root Manager & Kernel Stack", icon = Icons.Rounded.DeveloperBoard) }
-            item {
-                val rootPainter = rootMethodPainter(hw.features.rootMethod)
-                TonalCard {
-                    // Dedicated Root Manager highlight tile with its own brand icon
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (state.hasRoot) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (state.hasRoot) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.outlineVariant
-                                },
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
-                                    if (rootPainter != null) {
-                                        Icon(
-                                            painter = rootPainter,
-                                            contentDescription = hw.features.rootMethod.displayName,
-                                            tint = if (state.hasRoot) {
-                                                MaterialTheme.colorScheme.onPrimary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.size(24.dp),
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = if (hw.features.rootMethod == RootMethod.NONE) {
-                                                Icons.Rounded.GppBad
-                                            } else {
-                                                Icons.Rounded.AdminPanelSettings
-                                            },
-                                            contentDescription = hw.features.rootMethod.displayName,
-                                            tint = if (state.hasRoot) {
-                                                MaterialTheme.colorScheme.onPrimary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.size(22.dp),
-                                        )
-                                    }
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Root Manager",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = hw.features.rootMethod.displayName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                hw.features.rootVersion?.let {
-                                    Text(
-                                        text = it,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                            StatusPill(
-                                label = if (state.hasRoot) "Active" else "Not Rooted",
-                                active = state.hasRoot,
-                            )
-                        }
-                    }
+            item(key = "h-kbuild") { SectionHeader("Kernel build") }
+            item(key = "c-kbuild") { KernelBuildCard(features) }
 
+            item(key = "h-root") { SectionHeader("Root") }
+            item(key = "c-root") {
+                TonalCard {
+                    RootManagerRow(features, hasRoot)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         StatusPill(
-                            label = if (hw.features.hasSusfs) "SUSFS ${hw.features.susfsVersion.orEmpty()}".trim() else "SUSFS",
-                            active = hw.features.hasSusfs,
+                            label = if (features.hasSusfs) "SUSFS ${features.susfsVersion.orEmpty()}".trim() else "SUSFS",
+                            active = features.hasSusfs,
                             painter = painterResource(id = R.drawable.ic_susfs),
                         )
                         StatusPill(
-                            label = if (hw.features.hasNoMount) "NoMount ${hw.features.noMountVersion.orEmpty()}".trim() else "NoMount",
-                            active = hw.features.hasNoMount,
+                            label = if (features.hasNoMount) "NoMount ${features.noMountVersion.orEmpty()}".trim() else "NoMount",
+                            active = features.hasNoMount,
                             icon = Icons.Rounded.LayersClear,
                         )
                         StatusPill(
                             label = "Droidspaces",
-                            active = hw.features.droidspacesReady,
+                            active = features.droidspacesReady,
                             icon = Icons.Rounded.ViewInAr,
                         )
-                        StatusPill(
-                            label = "Linux ${build.arch}",
-                            active = true,
-                            painter = painterResource(id = R.drawable.ic_linux),
-                        )
                     }
+                }
+            }
 
-                    HorizontalDivider()
-                    InfoKeyValueRow("Kernel release", build.release, monospace = true)
-                    build.compiler?.let { InfoKeyValueRow("Toolchain", it) }
-                    build.buildDate?.let { InfoKeyValueRow("Build date", it) }
-                    HorizontalDivider()
-                    Text(
-                        text = "KVM, Hypervisor & iDroid Readiness",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    InfoKeyValueRow("KVM hypervisor", virt.kvmMode)
+            item(key = "h-virt") { SectionHeader("Virtualization") }
+            item(key = "c-virt") {
+                TonalCard {
+                    InfoKeyValueRow("KVM", virt.kvmMode)
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         StatusPill(label = "/dev/kvm", active = virt.hasKvmDevice)
                         StatusPill(label = "BPF JIT", active = virt.hasBpfJit)
-                        StatusPill(label = "LSE Atomics", active = virt.hasLseAtomics)
-                        StatusPill(label = "ARMv8.3 PAC", active = virt.hasPtrAuth)
+                        StatusPill(label = "LSE atomics", active = virt.hasLseAtomics)
+                        StatusPill(label = "PAC", active = virt.hasPtrAuth)
                         StatusPill(label = "vhost-vsock", active = virt.hasVhostVsock)
                         StatusPill(label = "vhost-net", active = virt.hasVhostNet)
                         StatusPill(label = "THP", active = virt.hasThp)
                     }
-                    snap?.system?.maxMapCount?.let {
-                        InfoKeyValueRow("vm.max_map_count", it.toString(), monospace = true)
-                    }
-                    snap?.system?.kvmHaltPollNs?.let {
-                        InfoKeyValueRow("kvm.halt_poll_ns", "$it ns", monospace = true)
-                    }
+                    snap?.system?.maxMapCount?.let { InfoKeyValueRow("vm.max_map_count", it.toString(), monospace = true) }
+                    snap?.system?.kvmHaltPollNs?.let { InfoKeyValueRow("kvm.halt_poll_ns", "$it ns", monospace = true) }
                     if (!build.cmdline.isNullOrBlank()) {
-                        TextButton(
-                            onClick = { showCmdline = !showCmdline },
-                            contentPadding = PaddingValues(0.dp),
-                        ) {
-                            Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (showCmdline) "Hide /proc/cmdline" else "Inspect /proc/cmdline")
+                        TextButton(onClick = { showCmdline = !showCmdline }) {
+                            Text(if (showCmdline) "Hide kernel cmdline" else "Show kernel cmdline")
                         }
-                        if (showCmdline) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            ) {
-                                Text(
-                                    text = build.cmdline,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    modifier = Modifier.padding(10.dp),
-                                )
-                            }
-                        }
+                        if (showCmdline) CodeBlock(build.cmdline)
                     }
                 }
             }
         }
 
-        // 4. Battery & UFS Health
         if (visible(DeviceCategory.HEALTH)) {
-            item { SectionHeader("Battery & Flash Health", icon = Icons.Rounded.BatteryChargingFull) }
-            item {
+            item(key = "h-health") { SectionHeader("Battery & storage health") }
+            item(key = "c-health") {
                 TonalCard {
                     InfoKeyValueRow("Battery health", bat.healthLabel + (bat.healthPercent?.let { " ($it%)" }.orEmpty()))
-                    bat.cycleCount?.let { InfoKeyValueRow("Charge cycles", "$it cycles", monospace = true) }
+                    bat.cycleCount?.let { InfoKeyValueRow("Charge cycles", "$it", monospace = true) }
                     if (bat.fullCapacityMah != null || bat.designCapacityMah != null) {
                         InfoKeyValueRow(
-                            "Full / Design mAh",
+                            "Full / design",
                             "${bat.fullCapacityMah ?: "--"} / ${bat.designCapacityMah ?: "--"} mAh",
                             monospace = true,
                         )
                     }
-                    bat.mfgDate?.let { InfoKeyValueRow("Battery mfg date", it, monospace = true) }
-                    bat.firstUsageDate?.let { InfoKeyValueRow("First usage date", it, monospace = true) }
-                    bat.resistanceMohm?.let { InfoKeyValueRow("Internal resistance", "$it mΩ", monospace = true) }
+                    bat.mfgDate?.let { InfoKeyValueRow("Manufactured", it, monospace = true) }
+                    bat.firstUsageDate?.let { InfoKeyValueRow("First used", it, monospace = true) }
+                    bat.resistanceMohm?.let { InfoKeyValueRow("Resistance", "$it mΩ", monospace = true) }
                     HorizontalDivider()
                     val flashId = listOfNotNull(ufs.vendor, ufs.model, ufs.revision?.let { "rev $it" })
-                        .joinToString(" ").ifBlank { "Requires root" }
-                    InfoKeyValueRow("UFS flash chip", flashId)
+                        .joinToString(" ").ifBlank { "Needs root" }
+                    InfoKeyValueRow("UFS chip", flashId)
                     ufs.specVersion?.let { InfoKeyValueRow("UFS spec", it, monospace = true) }
                     ufs.gearInfo?.let { InfoKeyValueRow("UFS link", it, monospace = true) }
-                    ufs.lifeTimeA?.let { InfoKeyValueRow("Wear (Life Time A)", it) }
-                    ufs.lifeTimeB?.let { InfoKeyValueRow("Wear (Life Time B)", it) }
-                    ufs.preEolInfo?.let { InfoKeyValueRow("Pre-EOL reserve", it) }
+                    ufs.lifeTimeA?.let { InfoKeyValueRow("Wear A", it) }
+                    ufs.lifeTimeB?.let { InfoKeyValueRow("Wear B", it) }
+                    ufs.preEolInfo?.let { InfoKeyValueRow("Pre-EOL", it) }
                 }
             }
         }
 
-        // 5. Hardware Sensors
         if (visible(DeviceCategory.SENSORS) && dev.sensors.isNotEmpty()) {
-            item { SectionHeader("Hardware Sensors (${dev.sensors.size})", icon = Icons.Rounded.Sensors) }
-            item {
+            item(key = "h-sensors") { SectionHeader("Sensors (${dev.sensors.size})") }
+            item(key = "c-sensors") {
                 TonalCard {
                     val shown = if (showAllSensors) dev.sensors else dev.sensors.take(8)
                     shown.forEachIndexed { idx, s ->
-                        if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (idx > 0) HorizontalDivider()
+                        Column {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text(
-                                    text = s.typeLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Text(
-                                    text = s.vendor,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                Text(s.typeLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                Text(s.vendor, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Text(
-                                text = s.name,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                            Text(s.name, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                     if (dev.sensors.size > 8) {
-                        TextButton(
-                            onClick = { showAllSensors = !showAllSensors },
-                            contentPadding = PaddingValues(0.dp),
-                        ) {
-                            Text(
-                                if (showAllSensors) "Show fewer sensors"
-                                else "Show all ${dev.sensors.size} sensors",
-                            )
+                        TextButton(onClick = { showAllSensors = !showAllSensors }) {
+                            Text(if (showAllSensors) "Show fewer" else "Show all ${dev.sensors.size}")
                         }
                     }
                 }
@@ -584,19 +429,321 @@ fun DeviceScreen(
     }
 }
 
+@Composable
+private fun DeviceHeaderCard(dev: DeviceInfo, onCopyReport: () -> Unit) {
+    TonalCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            VendorLogo(dev.manufacturer, dev.brand)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = dev.manufacturer.replaceFirstChar { it.uppercase() },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = dev.model,
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${dev.codename} · ${dev.socName}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.Android,
+                    contentDescription = "Android",
+                    tint = AndroidGreen,
+                    modifier = Modifier.size(28.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Android ${dev.androidRelease}", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "API ${dev.sdkInt} · patch ${dev.securityPatch}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        OutlinedButton(
+            onClick = onCopyReport,
+            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+        ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+            Text("Copy report")
+        }
+    }
+}
+
+@Composable
+private fun VendorLogo(manufacturer: String, brand: String) {
+    val isGoogle = manufacturer.equals("google", ignoreCase = true) || brand.equals("google", ignoreCase = true)
+    Surface(
+        shape = CircleShape,
+        color = if (isGoogle) Color.White else MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier.size(56.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (isGoogle) {
+                Image(
+                    painter = painterResource(R.drawable.ic_brand_google),
+                    contentDescription = "Google",
+                    modifier = Modifier.size(28.dp),
+                )
+            } else {
+                Text(
+                    text = manufacturer.take(1).uppercase(),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KernelBuildCard(features: FeatureFlags) {
+    val build = features.build
+    val info = build.wonderfulBuild
+    TonalCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (build.isWonderfulKernel) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_wonderful_mark),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            Text(
+                text = if (build.isWonderfulKernel) "Wonderful Kernel" else "Kernel",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            info?.let { ChannelBadge(it.channel) }
+        }
+        info?.version?.let { InfoKeyValueRow("Version", it, monospace = true) }
+        InfoKeyValueRow("Release", build.release, monospace = true)
+        (info?.developer ?: build.builder)?.let { InfoKeyValueRow("Built by", it) }
+        (info?.buildDate ?: build.buildDate)?.let { InfoKeyValueRow("Build date", it) }
+        info?.commit?.let { InfoKeyValueRow("Commit", it, monospace = true) }
+        info?.variant?.let { InfoKeyValueRow("Variant", it, monospace = true) }
+        info?.device?.let { InfoKeyValueRow("Target", it, monospace = true) }
+        build.compiler?.let { InfoKeyValueRow("Toolchain", it) }
+        info?.extra?.forEach { (k, v) -> InfoKeyValueRow(k.replace('_', ' ').replaceFirstChar { it.uppercase() }, v) }
+        info?.notes?.let {
+            Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (build.isWonderfulKernel && info == null) {
+            Text(
+                text = "This build doesn't publish version or channel info yet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RootManagerRow(features: FeatureFlags, hasRoot: Boolean) {
+    val painter = rootMethodPainter(features.rootMethod)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = if (hasRoot) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+            modifier = Modifier.size(40.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                val tint = if (hasRoot) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                if (painter != null) {
+                    Icon(painter, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+                } else {
+                    Icon(
+                        if (features.rootMethod == RootMethod.NONE) Icons.Rounded.GppBad else Icons.Rounded.AdminPanelSettings,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(rootLabel(features), style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = when {
+                    !hasRoot -> "Not granted"
+                    features.rootUapi != null -> "Granted · UAPI ${features.rootUapi}"
+                    else -> "Granted"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun IdentifiersCard(
+    identifiers: DeviceIdentifiers?,
+    loading: Boolean,
+    hasRoot: Boolean,
+    onReveal: () -> Unit,
+    onHide: () -> Unit,
+    onCopy: (String, String) -> Unit,
+) {
+    TonalCard {
+        if (identifiers == null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = if (hasRoot) {
+                        "IMEI, serial number and MAC addresses stay hidden until you ask. They're never saved or added to the device report."
+                    } else {
+                        "Reading IMEI, serial and MAC addresses needs root. Only the app-scoped Android ID is available."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            FilledTonalButton(onClick = onReveal, enabled = !loading) {
+                if (loading) {
+                    CircularProgressIndicator(modifier = Modifier.size(ButtonDefaults.IconSize), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                }
+                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                Text("Load identifiers")
+            }
+        } else {
+            val rows = buildList {
+                identifiers.imeis.forEachIndexed { i, v ->
+                    add((if (identifiers.imeis.size > 1) "IMEI ${i + 1}" else "IMEI") to v)
+                }
+                identifiers.serial?.let { add("Serial number" to it) }
+                identifiers.oemSerial?.let { add("OEM serial" to it) }
+                identifiers.wifiMac?.let { add("Wi-Fi MAC" to it) }
+                identifiers.bluetoothMac?.let { add("Bluetooth MAC" to it) }
+                identifiers.androidId?.let { add("Android ID" to it) }
+            }
+            if (rows.isEmpty()) {
+                Text("No identifiers could be read.", style = MaterialTheme.typography.bodyMedium)
+            }
+            for ((label, value) in rows) {
+                SecretRow(label, value, onCopy)
+            }
+            TextButton(onClick = onHide) {
+                Icon(Icons.Outlined.VisibilityOff, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                Text("Hide and forget")
+            }
+        }
+    }
+}
+
+/** A value that stays masked until the user taps the eye. */
+@Composable
+private fun SecretRow(label: String, value: String, onCopy: (String, String) -> Unit) {
+    var shown by remember(value) { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = if (shown) value else maskOf(value),
+                style = MaterialTheme.typography.bodyLarge,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+        IconButton(onClick = { shown = !shown }) {
+            Icon(
+                if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                contentDescription = if (shown) "Hide $label" else "Show $label",
+            )
+        }
+        IconButton(onClick = { onCopy(label, value) }) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy $label")
+        }
+    }
+}
+
+/** Keeps separators and the last 2 characters so users can tell values apart. */
+private fun maskOf(v: String): String =
+    v.mapIndexed { i, c -> if (c == ':' || i >= v.length - 2) c else '•' }.joinToString("")
+
+@Composable
+private fun CodeBlock(text: String) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+        )
+    }
+}
+
 private fun buildSpecReport(hw: HardwareProfile, state: MainUiState): String = buildString {
     val dev = hw.deviceInfo
-    val b = hw.features.build
-    val v = hw.features.virtualization
-    appendLine("=== Wonderful Manager Device Report ===")
+    val f = hw.features
+    val b = f.build
+    val v = f.virtualization
+    appendLine("=== Wonderful Kernel Manager · device report ===")
     appendLine("Device: ${dev.manufacturer} ${dev.model} (${dev.codename})")
     appendLine("SoC: ${dev.socName} | Board: ${dev.board} | ABIs: ${dev.abiList}")
     appendLine("Android: ${dev.androidRelease} (SDK ${dev.sdkInt}) | Patch: ${dev.securityPatch}")
     appendLine("Build: ${dev.buildDisplay} (${dev.buildId})")
     appendLine("Kernel: ${b.release}")
+    b.wonderfulBuild?.let { w ->
+        appendLine(
+            "Wonderful: " + listOfNotNull(
+                w.version?.let { "v$it" },
+                w.channel.label,
+                w.developer?.let { "by $it" },
+                w.commit,
+            ).joinToString(" · "),
+        )
+    } ?: b.builder?.let { appendLine("Built by: $it") }
     b.compiler?.let { appendLine("Compiler: $it") }
-    appendLine("Root: ${hw.features.rootMethod.displayName} ${hw.features.rootVersion.orEmpty()}")
-    appendLine("Modules: SUSFS=${hw.features.hasSusfs} NoMount=${hw.features.hasNoMount} Droidspaces=${hw.features.droidspacesReady}")
+    appendLine("Root: ${rootLabel(f)}" + (f.rootUapi?.let { " (UAPI $it)" } ?: ""))
+    appendLine("Modules: SUSFS=${f.hasSusfs} NoMount=${f.hasNoMount} Droidspaces=${f.droidspacesReady}")
     appendLine("Page size: ${dev.pageSizeKb} KB | RAM: ${dev.ramTotalMb} MB | Storage: ${String.format("%.1f/%.1f GB", dev.storageUsedGb, dev.storageTotalGb)}")
     appendLine("Display: ${dev.displaySummary} ${dev.displayModes?.let { "($it)" }.orEmpty()}")
     appendLine("KVM: ${v.kvmMode} | LSE=${v.hasLseAtomics} | PAC=${v.hasPtrAuth} | BPF_JIT=${v.hasBpfJit}")

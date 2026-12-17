@@ -23,6 +23,8 @@ import org.wonderful.kernelmanager.data.ProfileImportPreview
 import org.wonderful.kernelmanager.data.ProfileTransfer
 import org.wonderful.kernelmanager.data.SettingsStore
 import org.wonderful.kernelmanager.data.TuningProfile
+import org.wonderful.kernelmanager.hardware.DeviceIdentifierReader
+import org.wonderful.kernelmanager.hardware.DeviceIdentifiers
 import org.wonderful.kernelmanager.hardware.HardwareDetector
 import org.wonderful.kernelmanager.hardware.HardwareProfile
 import org.wonderful.kernelmanager.root.RootShell
@@ -74,6 +76,9 @@ data class MainUiState(
     val flashState: FlashSessionState = FlashSessionState(),
     val busy: Boolean = false,
     val message: String? = null,
+    /** Revealed on demand only; never persisted. */
+    val identifiers: DeviceIdentifiers? = null,
+    val identifiersLoading: Boolean = false,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -120,6 +125,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(loading = false, hasRoot = rooted, profile = hw) }
             }
         }
+    }
+
+    fun revealIdentifiers() {
+        if (_state.value.identifiers != null || _state.value.identifiersLoading) return
+        _state.update { it.copy(identifiersLoading = true) }
+        viewModelScope.launch {
+            val ids = runCatching { DeviceIdentifierReader.read(appContext) }.getOrNull()
+            _state.update { it.copy(identifiers = ids, identifiersLoading = false) }
+        }
+    }
+
+    fun hideIdentifiers() {
+        _state.update { it.copy(identifiers = null) }
     }
 
     fun startPolling() {
@@ -259,9 +277,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(
                     idroidModeEnabled = if (ok) enabled else !enabled,
                     message = when {
-                        ok && enabled -> "iDroid & Virtualization Boost enabled"
-                        ok -> "iDroid & Virtualization Boost disabled"
-                        else -> "Failed to toggle iDroid Boost (check root)"
+                        ok && enabled -> "VM & emulation mode on"
+                        ok -> "VM & emulation mode off"
+                        else -> "Couldn't change VM & emulation mode (check root)"
                     },
                 )
             }

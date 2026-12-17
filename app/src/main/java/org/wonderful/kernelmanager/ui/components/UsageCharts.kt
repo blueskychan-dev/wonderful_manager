@@ -34,7 +34,7 @@ fun UsageSparklineCard(
     icon: ImageVector,
     modifier: Modifier = Modifier,
 ) {
-    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+    val gridColor = MaterialTheme.colorScheme.outlineVariant
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -64,7 +64,6 @@ fun UsageSparklineCard(
             Text(
                 text = valueLabel,
                 style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
                 color = color,
             )
         }

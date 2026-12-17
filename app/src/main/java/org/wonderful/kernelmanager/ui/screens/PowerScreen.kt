@@ -86,7 +86,7 @@ fun PowerScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // Live Battery & USB-PD Power
@@ -108,7 +108,6 @@ fun PowerScreen(
                             Text(
                                 text = "${bat.capacityPct}%",
                                 style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
                             )
                             Text(
                                 text = "${bat.status} • ${batHealth.pluggedType}",
@@ -156,7 +155,6 @@ fun PowerScreen(
                         Text(
                             text = "USB-PD / Adapter Telemetry",
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary,
                         )
                         bat.adapterType?.let {
@@ -406,7 +404,6 @@ fun PowerScreen(
                         Text(
                             text = "$pct%",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
                             color = when {
                                 pct >= 85 -> MaterialTheme.colorScheme.primary
                                 pct >= 75 -> Color(0xFFFFB300)
@@ -535,7 +532,7 @@ fun PowerScreen(
                                     onApplySysfs("${led.basePath}/brightness", "0", "${led.label} off", false)
                                 },
                                 enabled = state.hasRoot,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = MaterialTheme.shapes.small,
                             ) {
                                 Text("Off")
                             }
@@ -546,7 +543,7 @@ fun PowerScreen(
                                     onApplySysfs("${led.basePath}/brightness", half.toString(), "${led.label} 50%", false)
                                 },
                                 enabled = state.hasRoot,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = MaterialTheme.shapes.small,
                             ) {
                                 Text("50%")
                             }
@@ -561,7 +558,7 @@ fun PowerScreen(
                                     )
                                 },
                                 enabled = state.hasRoot,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = MaterialTheme.shapes.small,
                             ) {
                                 Text("Max")
                             }
@@ -600,7 +597,7 @@ fun PowerScreen(
                         for (t in snap!!.thermals) {
                             val col = thermalColor(t.tempC)
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
+                                shape = MaterialTheme.shapes.medium,
                                 color = col.copy(alpha = 0.14f),
                             ) {
                                 Row(
@@ -617,7 +614,6 @@ fun PowerScreen(
                                         text = String.format("%.1f°C", t.tempC),
                                         style = MaterialTheme.typography.labelMedium,
                                         fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.SemiBold,
                                         color = col,
                                     )
                                 }

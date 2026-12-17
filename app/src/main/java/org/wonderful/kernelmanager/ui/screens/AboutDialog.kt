@@ -147,24 +147,23 @@ fun AboutDialog(onDismiss: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.size(72.dp),
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_wonderful_logo),
-                        contentDescription = "Wonderful Manager icon",
+                        contentDescription = "Wonderful Kernel Manager icon",
                         modifier = Modifier
                             .padding(10.dp)
-                            .clip(RoundedCornerShape(14.dp)),
+                            .clip(MaterialTheme.shapes.medium),
                     )
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "Wonderful Manager",
+                        text = "Wonderful Kernel Manager",
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
                     )
                     Text(
                         text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • ${BuildConfig.APPLICATION_ID}",
@@ -189,12 +188,11 @@ fun AboutDialog(onDismiss: () -> Unit) {
                     Text(
                         text = "Lead Developer",
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.primaryContainer,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { openUrl(context, "https://github.com/blueskychan-dev") },
@@ -216,7 +214,6 @@ fun AboutDialog(onDismiss: () -> Unit) {
                                 Text(
                                     text = "Phapoom Saksri",
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
                                 )
                                 Text(
                                     text = "@blueskychan-dev",
@@ -250,11 +247,10 @@ fun AboutDialog(onDismiss: () -> Unit) {
                     Text(
                         text = "Source Code",
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
                     )
                     SourceRepoRow(
-                        title = "Wonderful Manager",
+                        title = "Wonderful Kernel Manager",
                         repoPath = "blueskychan-dev/wonderful_manager",
                         iconPainter = painterResource(id = R.drawable.ic_github),
                         onClick = { openUrl(context, "https://github.com/blueskychan-dev/wonderful_manager") },
@@ -277,7 +273,6 @@ fun AboutDialog(onDismiss: () -> Unit) {
                     Text(
                         text = "Credits & Upstream Projects",
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
                     )
                     for (credit in upstreamCredits) {
@@ -306,8 +301,8 @@ private fun SourceRepoRow(
     onClick: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.secondaryContainer,
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
@@ -337,7 +332,6 @@ private fun SourceRepoRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     text = repoPath,
@@ -362,8 +356,8 @@ private fun CreditRow(
     context: Context,
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier
             .fillMaxWidth()
             .clickable { openUrl(context, item.url) },
@@ -409,7 +403,6 @@ private fun CreditRow(
                 Text(
                     text = item.name,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     text = item.role,

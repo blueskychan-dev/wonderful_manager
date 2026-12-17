@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.WonderfulManager" parent="android:Theme.Material.NoActionBar">
+    <!-- DayNight parent so the launch window matches the system theme (no white flash in dark mode). -->
+    <style name="Theme.WonderfulManager" parent="android:Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
