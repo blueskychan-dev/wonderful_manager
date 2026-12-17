@@ -59,6 +59,9 @@ data class GpuSpec(
     val hasPowerPolicy: Boolean,
     val hasHistoryDepth: Boolean = false,
     val hasGpuTop: Boolean = false,
+    val hasDvfsPeriod: Boolean = false,
+    val hasShaderPwroffTimeout: Boolean = false,
+    val hasIdleHysteresis: Boolean = false,
 )
 
 data class DisplayControlSpec(
@@ -298,6 +301,7 @@ data class HardwareProfile(
     val displayControl: DisplayControlSpec = DisplayControlSpec(),
     val devfreqBuses: List<DevfreqBusSpec> = emptyList(),
     val miscControl: MiscControlSpec = MiscControlSpec(),
+    val odpmEnergyPaths: List<String> = emptyList(),
 )
 
 object HardwareDetector {
@@ -469,6 +473,7 @@ object HardwareDetector {
             displayControl = platformDiscovery.displayControl,
             devfreqBuses = platformDiscovery.devfreqBuses,
             miscControl = miscControl,
+            odpmEnergyPaths = platformDiscovery.odpmEnergyPaths,
         )
     }
 
@@ -480,6 +485,7 @@ object HardwareDetector {
         val displayControl: DisplayControlSpec = DisplayControlSpec(),
         val devfreqBuses: List<DevfreqBusSpec> = emptyList(),
         val wakelockParams: List<Pair<String, String>> = emptyList(),
+        val odpmEnergyPaths: List<String> = emptyList(),
     )
 
     private suspend fun discoverPlatformPaths(existProbe: Set<String>): PlatformDiscovery {
@@ -546,6 +552,13 @@ object HardwareDetector {
             for w in /sys/module/wakeup/parameters/enable_*_ws; do
               [ -r "${'$'}w" ] && echo "WL=${'$'}w"
             done
+            for o in /sys/bus/iio/devices/iio:device*; do
+              [ -r "${'$'}o/energy_value" ] && [ -r "${'$'}o/name" ] || continue
+              on=''; IFS= read -r on < "${'$'}o/name" 2>/dev/null
+              case "${'$'}on" in
+                *odpm*|*ODPM*) echo "ODPM=${'$'}o/energy_value" ;;
+              esac
+            done
             """.trimIndent()
         ).stdout
 
@@ -558,6 +571,7 @@ object HardwareDetector {
         val caches = mutableListOf<String>()
         val devfreqs = mutableListOf<DevfreqBusSpec>()
         val wakelocks = mutableListOf<Pair<String, String>>()
+        val odpmPaths = mutableListOf<String>()
         for (line in out.lineSequence()) {
             when {
                 line.startsWith("UFS=") -> ufs = line.removePrefix("UFS=").trim().takeIf { it.isNotEmpty() }
@@ -597,6 +611,10 @@ object HardwareDetector {
                         .replaceFirstChar { it.uppercase() }
                     if (base.isNotEmpty()) wakelocks += base to path
                 }
+                line.startsWith("ODPM=") -> {
+                    val path = line.removePrefix("ODPM=").trim()
+                    if (path.isNotEmpty()) odpmPaths += path
+                }
             }
         }
         val displayCtrl = DisplayControlSpec(
@@ -611,7 +629,7 @@ object HardwareDetector {
             kcalDir = if ("/sys/devices/platform/kcal_ctrl.0/kcal" in existProbe) "/sys/devices/platform/kcal_ctrl.0" else null,
             mdnieDir = if ("/sys/class/mdnie/mdnie/mode" in existProbe) "/sys/class/mdnie/mdnie" else null,
         )
-        return PlatformDiscovery(ufs, bcl, tzs, caches.distinct(), displayCtrl, devfreqs, wakelocks)
+        return PlatformDiscovery(ufs, bcl, tzs, caches.distinct(), displayCtrl, devfreqs, wakelocks, odpmPaths.distinct())
     }
 
     private fun prettifyDevfreqName(raw: String): String {
@@ -726,6 +744,9 @@ object HardwareDetector {
                 "$d/capacity_history_depth",
                 "$d/gpu_top",
                 "$d/power_policy",
+                "$d/dvfs_period",
+                "$d/mcu_shader_pwroff_timeout",
+                "$d/idle_hysteresis_time",
                 "$d/max_clock",
                 "$d/dvfs_table",
             )
@@ -755,6 +776,9 @@ object HardwareDetector {
                     hasPowerPolicy = "$dir/power_policy" in present,
                     hasHistoryDepth = "$dir/capacity_history_depth" in present,
                     hasGpuTop = "$dir/gpu_top" in present,
+                    hasDvfsPeriod = "$dir/dvfs_period" in present,
+                    hasShaderPwroffTimeout = "$dir/mcu_shader_pwroff_timeout" in present,
+                    hasIdleHysteresis = "$dir/idle_hysteresis_time" in present,
                 )
             }
             if ("$dir/max_clock" in present && "$dir/dvfs_table" in present) {

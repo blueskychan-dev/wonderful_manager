@@ -208,7 +208,7 @@ fun ComputeScreen(
                     if (misc.hasUclamp && sys?.uclampMin != null) {
                         var minU by remember(sys.uclampMin) { mutableFloatStateOf(sys.uclampMin.toFloat().coerceIn(0f, 1024f)) }
                         SliderSettingRow(
-                            title = "Global UCLAMP min (floor boost)",
+                            title = "Max allowed UCLAMP boost (sched_util_clamp_min)",
                             valueLabel = "${minU.roundToInt()} (${(minU / 10.24f).roundToInt()}%)",
                             value = minU,
                             valueRange = 0f..1024f,
@@ -217,14 +217,14 @@ fun ComputeScreen(
                             tip = SettingTips.uclamp,
                             onValueChange = { minU = (it / 64f).roundToInt() * 64f },
                             onValueChangeFinished = {
-                                onApplySysfs("/proc/sys/kernel/sched_util_clamp_min", minU.roundToInt().toString(), "UCLAMP min")
+                                onApplySysfs("/proc/sys/kernel/sched_util_clamp_min", minU.roundToInt().toString(), "UCLAMP min cap")
                             },
                         )
                     }
                     if (misc.hasUclamp && sys?.uclampMax != null) {
                         var maxU by remember(sys.uclampMax) { mutableFloatStateOf(sys.uclampMax.toFloat().coerceIn(128f, 1024f)) }
                         SliderSettingRow(
-                            title = "Global UCLAMP max (ceiling)",
+                            title = "Global UCLAMP max ceiling (sched_util_clamp_max)",
                             valueLabel = "${maxU.roundToInt()} (${(maxU / 10.24f).roundToInt()}%)",
                             value = maxU,
                             valueRange = 128f..1024f,
@@ -342,6 +342,32 @@ fun ComputeScreen(
                             enabled = state.hasRoot,
                             onSelected = {
                                 onApplySysfs("${hw.gpu.basePath}/$govNode", it, "GPU governor")
+                            },
+                        )
+                    }
+
+                    if (hw.gpu.hasDvfsPeriod && gpu?.dvfsPeriodMs != null) {
+                        ChipSelector(
+                            label = "DVFS poll period (ms)",
+                            selected = gpu.dvfsPeriodMs.toString(),
+                            options = listOf("8", "10", "16", "20", "30"),
+                            enabled = state.hasRoot,
+                            showCurrentValue = true,
+                            onSelected = {
+                                onApplySysfs("${hw.gpu.basePath}/dvfs_period", it, "GPU DVFS period")
+                            },
+                        )
+                    }
+
+                    if (hw.gpu.hasShaderPwroffTimeout && gpu?.shaderPwroffUs != null) {
+                        ChipSelector(
+                            label = "Shader power-off timeout (us)",
+                            selected = gpu.shaderPwroffUs.toString(),
+                            options = listOf("800", "2000", "4000", "8000"),
+                            enabled = state.hasRoot,
+                            showCurrentValue = true,
+                            onSelected = {
+                                onApplySysfs("${hw.gpu.basePath}/mcu_shader_pwroff_timeout", it, "GPU shader wake timeout")
                             },
                         )
                     }

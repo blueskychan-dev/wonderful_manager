@@ -178,6 +178,79 @@ fun PowerScreen(
             }
         }
 
+        // Hardware Power Rails (Tensor ODPM)
+        snap?.odpmPower?.takeIf { it.rails.isNotEmpty() }?.let { odpm ->
+            item {
+                SectionHeader(
+                    title = "Hardware Power Rails (ODPM)",
+                    icon = Icons.Rounded.Speed,
+                    tip = SettingTips.odpmRails,
+                )
+            }
+            item {
+                TonalCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column {
+                            Text(
+                                text = String.format("%.2f W", odpm.totalMw / 1000f),
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "Live PMIC energy counter delta (per-rail mW)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        StatusPill(
+                            label = "${odpm.rails.size} rails",
+                            active = true,
+                            icon = Icons.Rounded.Bolt,
+                        )
+                    }
+                    HorizontalDivider()
+                    val maxRailMw = odpm.rails.maxOfOrNull { it.powerMw }?.coerceAtLeast(100f) ?: 100f
+                    for (rail in odpm.rails.sortedByDescending { it.powerMw }) {
+                        val frac = (rail.powerMw / maxRailMw).coerceIn(0f, 1f)
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = rail.label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
+                                    text = if (rail.powerMw >= 1000f) {
+                                        String.format("%.2f W", rail.powerMw / 1000f)
+                                    } else {
+                                        String.format("%.0f mW", rail.powerMw)
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (rail.powerMw >= 1000f) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { frac },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Charging Controls
         val cdir = hw.charger.chargerDir
         val hasAnyChargerControl = cdir != null && (

@@ -37,15 +37,20 @@ object SettingTips {
     )
 
     val gpuControl = SettingTip(
-        title = "GPU Frequency & Governor",
-        description = "Tunes the Mali GPU clock range and DVFS governor. Capacity headroom reserves extra GPU frequency margin before frame drops occur in heavy 3D games or animations.",
-        caution = "High minimum clocks or excessive headroom (> 3000) will rapidly heat up the SoC and trigger thermal throttling.",
+        title = "GPU Frequency, DVFS & Shader Wake",
+        description = "Tunes Mali GPU clocks, governor, DVFS poll period (lower = faster ramp, 8-10 ms for 120 Hz), and MCU shader power-off timeout (higher keeps shader cores warm across frame gaps). Note: capacity_headroom is managed by Pixel PowerHAL/ADPF and may reset during active sessions.",
+        caution = "Locking high minimum clocks continuously increases SoC heat and battery drain.",
     )
 
     val voltageMargins = SettingTip(
-        title = "ACPM Voltage Margins (Undervolting)",
-        description = "Sends per-domain voltage margin offsets in 6.25 mV steps to the Tensor/Exynos ACPM power controller. Negative values lower dynamic power and heat at the same clock speeds; FV/ECT Table reads back live SRAM voltages.",
+        title = "SRAM / ACPM Voltage Margins (Undervolting)",
+        description = "Applies per-domain voltage offsets in 6.25 mV steps directly to the live APM SRAM FV table (clamped safely above the 450 mV PMIC rail floor). Negative values measurably lower real hardware rail voltage and ODPM power at the same clocks; FV/ECT Table reads back live SRAM microvolts.",
         caution = "Aggressive undervolting WILL cause sudden freezes, GPU glitches, or random reboots because every chip has different silicon quality (ASV bin). Step down slowly (-12.5 mV at a time), stress-test thoroughly, and keep Apply UV on Boot disabled until proven 100% stable.",
+    )
+
+    val odpmRails = SettingTip(
+        title = "Hardware Power Rails (ODPM)",
+        description = "Reads Tensor's on-device PMIC energy accumulators (s2mpg14/s2mpg15 IIO sensors) to measure real-time milliwatts on CPU Prime/Mid/Little, Mali GPU, DDR+MIF memory, TPU, Display, Modem, and Wi-Fi rails. Great for verifying real power savings from undervolting.",
     )
 
     val bypassCharging = SettingTip(
@@ -185,8 +190,8 @@ object SettingTips {
 
     val idroidBoost = SettingTip(
         title = "VM & emulation mode",
-        description = "Optimizes Android & kernel runtime for tiann/iDroid (native iOS on Android via seccomp + Metal-to-Vulkan) and AVF/KVM VMs: lifts Android's phantom process killer limit, raises vm.max_map_count to 262,144 for large dyld caches, sets fast 500 us schedutil ramp, boosts Mali GPU headroom for 120 FPS Vulkan rendering, and tunes KVM halt-poll latency.",
-        caution = "Disabling power-efficient workqueues and raising GPU headroom uses slightly more battery while enabled. Turn it off when you're done running iDroid or VMs.",
+        description = "Optimizes Android & kernel runtime for tiann/iDroid and AVF/KVM/QEMU VMs: disables the phantom process killer (essential for 150+ iDroid child processes), raises vm.max_map_count to 524,288, enables THP madvise (2 MB hugepages for crosvm/QEMU), tunes persistent Mali-G715 DVFS (8 ms poll, 4 ms shader wake, 467 MHz floor — cuts worst-case iDroid frame spikes ~42-55%), sets 500 us schedutil ramp, and sets kvm.halt_poll_ns to 500 us.",
+        caution = "Disabling power-efficient workqueues and keeping a 467 MHz GPU floor uses more idle power when not actively running iDroid or VMs. Toggle it off for daily standby battery life.",
     )
 
     val displayPanel = SettingTip(

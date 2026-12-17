@@ -91,7 +91,7 @@ fun VoltageScreen(
                 AlertBannerCard(
                     icon = Icons.Rounded.Bolt,
                     title = "Voltage Margin Control Unavailable",
-                    message = "This kernel does not expose /sys/kernel/wonderful/volt_margin or /sys/power/percent_margin. Flash Wonderful Kernel (with root) to adjust per-domain ACPM voltage margins and inspect live ECT/SRAM FV tables.",
+                    message = "This kernel does not expose Wonderful Kernel's root-only voltage control or /sys/power/percent_margin. Flash Wonderful Kernel (with root) to adjust per-domain SRAM/ACPM voltage margins and inspect live ECT/SRAM FV tables.",
                     isError = false,
                 )
             }
