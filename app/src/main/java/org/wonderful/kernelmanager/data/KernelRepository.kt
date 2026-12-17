@@ -8,6 +8,7 @@ import android.os.BatteryManager
 import android.os.SystemClock
 import org.wonderful.kernelmanager.hardware.GpuBackend
 import org.wonderful.kernelmanager.hardware.HardwareProfile
+import org.wonderful.kernelmanager.hardware.SocFamily
 import org.wonderful.kernelmanager.root.RootShell
 import org.wonderful.kernelmanager.root.WonderfulCtl
 import kotlin.math.abs
@@ -36,6 +37,8 @@ data class GpuLiveState(
     val dvfsPeriodMs: Int? = null,
     val shaderPwroffUs: Int? = null,
     val idleHysteresisUs: Int? = null,
+    val highspeedClockKhz: Long? = null,
+    val highspeedLoad: Int? = null,
 )
 
 data class OdpmRailPower(
@@ -230,25 +233,46 @@ enum class ThermalMode(val title: String, val shortLabel: String, val subtitle: 
     STOCK(
         title = "Stock",
         shortLabel = "Stock",
-        subtitle = "Default Pixel thermal-hal and 95/100°C die passive trips",
+        subtitle = "Default Pixel thermal-hal skin & charger throttling (37–45°C)",
     ),
     RELAXED(
         title = "Relaxed",
         shortLabel = "Relaxed",
-        subtitle = "Pauses skin-temp thermal-hal throttling; keeps 95/100°C die trips & charger limits",
+        subtitle = "Pixel game thermal profile: disables 37–43°C CPU skin throttling; keeps thermal-hal, 45°C SoC/GPU & charger limits active",
     ),
     BYPASS(
         title = "Bypass Soft Throttling",
         shortLabel = "Bypass Soft",
-        subtitle = "Clears soft CPU/GPU/charger limits & raises passive trips +5°C (115°C hardware safety active)",
-    ),
+        subtitle = "Disables thermal-hal soft cooling via vendor.disable.thermalhal.control=1 while keeping IThermal & 115°C hardware safety active",
+    );
+
+    fun subtitleFor(soc: SocFamily): String = if (soc == SocFamily.EXYNOS_9810) {
+        when (this) {
+            STOCK -> "Default Exynos TMU / IPA control (85/90°C passive trips, 2 W sustainable power)"
+            RELAXED -> "Raises Exynos IPA control trips to 93/96°C (3 W sustainable power) & clears soft cooling caps"
+            BYPASS -> "Raises Exynos IPA passive trips to 100/105°C (4.5 W sustainable power; 115°C hardware safety active)"
+        }
+    } else {
+        subtitle
+    }
 }
 
 enum class TuningProfile(val title: String, val subtitle: String) {
     BATTERY("Daily Battery", "Lowest Little idle floor (324 MHz), gentle Prime/Mid cap, stock MIF/DSU/GPU & Stock thermals"),
     BALANCED("Balanced", "Stock 820 MHz Little floor, full burst clocks, BBRv3 + fq, MGLRU & Stock thermals"),
     PERFORMANCE("Performance", "Fast 1 ms schedutil, elevated MIF/DSU/GPU floors & 10 ms Mali DVFS"),
-    GAMING("Gaming & VM", "High CPU/GPU/MIF/DSU floors, 8 ms Mali DVFS, Relaxed thermals & iDroid/KVM flags"),
+    GAMING("Gaming & VM", "High CPU/GPU/MIF/DSU floors, 8 ms Mali DVFS, Relaxed thermals & iDroid/KVM flags");
+
+    fun subtitleFor(soc: SocFamily): String = if (soc == SocFamily.EXYNOS_9810) {
+        when (this) {
+            BATTERY -> "Lowest A55 idle floor, gentle M3 & Mali-G72 cap, stock MIF & Stock Exynos TMU"
+            BALANCED -> "Balanced A55/M3 clocks, unlocked Mali-G72 DVFS, BBR + fq & Stock Exynos TMU"
+            PERFORMANCE -> "Fast 1 ms schedutil, elevated MIF/Mali-G72 floors & Stock Exynos TMU"
+            GAMING -> "High A55/M3/Mali-G72/MIF floors, Relaxed Exynos IPA thermals & KVM/THP flags"
+        }
+    } else {
+        subtitle
+    }
 }
 
 class KernelRepository(
@@ -299,11 +323,13 @@ class KernelRepository(
             GpuBackend.EXYNOS_MALI -> {
                 val g = profile.gpu.basePath
                 paths += "$g/clock"
-                paths += "$g/min_clock"
-                paths += "$g/max_clock"
+                paths += "$g/${profile.gpu.minClockNode}"
+                paths += "$g/${profile.gpu.maxClockNode}"
                 paths += "$g/dvfs_governor"
                 paths += "$g/utilization"
                 if (profile.gpu.hasPowerPolicy) paths += "$g/power_policy"
+                if (profile.gpu.hasHighspeedClock) paths += "$g/highspeed_clock"
+                if (profile.gpu.hasHighspeedLoad) paths += "$g/highspeed_load"
             }
             GpuBackend.NONE -> Unit
         }
@@ -452,7 +478,7 @@ class KernelRepository(
         }
         for (bus in profile.devfreqBuses) {
             paths += "${bus.basePath}/cur_freq"
-            paths += "${bus.basePath}/min_freq"
+            paths += "${bus.basePath}/${bus.minFreqNode}"
             paths += "${bus.basePath}/max_freq"
             paths += "${bus.basePath}/governor"
         }
@@ -465,6 +491,9 @@ class KernelRepository(
         val multiline = buildSet {
             add("/proc/meminfo")
             addAll(profile.odpmEnergyPaths)
+            if (profile.gpu.backend == GpuBackend.EXYNOS_MALI) {
+                add("${profile.gpu.basePath}/dvfs_governor")
+            }
         }
         val data = RootShell.readFiles(paths, multilinePaths = multiline)
 
@@ -503,15 +532,30 @@ class KernelRepository(
             GpuBackend.EXYNOS_MALI -> {
                 val g = profile.gpu.basePath
                 val (polCur, polAvail) = parseBracketSelection(data["$g/power_policy"])
+                val rawMin = data["$g/${profile.gpu.minClockNode}"]?.toLongOrNull() ?: -1L
+                val rawMax = data["$g/${profile.gpu.maxClockNode}"]?.toLongOrNull() ?: -1L
+                val minKhz = if (rawMin > 0L) rawMin else (profile.gpu.availableFreqsKhz.firstOrNull() ?: 0L)
+                val maxKhz = if (rawMax > 0L) rawMax else (profile.gpu.availableFreqsKhz.lastOrNull() ?: 0L)
+                val govRaw = data["$g/dvfs_governor"]
+                val currentGov = govRaw?.lineSequence()
+                    ?.map { it.trim() }
+                    ?.firstOrNull { it.startsWith("[Current Governor]") }
+                    ?.removePrefix("[Current Governor]")
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: govRaw?.lineSequence()?.map { it.trim() }?.firstOrNull { it.isNotEmpty() }
+                    ?: "unknown"
                 GpuLiveState(
                     curKhz = data["$g/clock"]?.toLongOrNull() ?: 0L,
-                    minKhz = data["$g/min_clock"]?.toLongOrNull() ?: 0L,
-                    maxKhz = data["$g/max_clock"]?.toLongOrNull() ?: 0L,
-                    governor = data["$g/dvfs_governor"] ?: "unknown",
+                    minKhz = minKhz,
+                    maxKhz = maxKhz,
+                    governor = currentGov,
                     utilizationPct = data["$g/utilization"]?.toIntOrNull(),
                     headroom = null,
                     powerPolicy = polCur,
                     availablePowerPolicies = polAvail,
+                    highspeedClockKhz = data["$g/highspeed_clock"]?.toLongOrNull(),
+                    highspeedLoad = data["$g/highspeed_load"]?.toIntOrNull(),
                 )
             }
             GpuBackend.NONE -> null
@@ -665,7 +709,7 @@ class KernelRepository(
             DevfreqBusLiveState(
                 name = bus.name,
                 curFreqHz = data["${bus.basePath}/cur_freq"]?.toLongOrNull() ?: 0L,
-                minFreqHz = data["${bus.basePath}/min_freq"]?.toLongOrNull() ?: 0L,
+                minFreqHz = data["${bus.basePath}/${bus.minFreqNode}"]?.toLongOrNull() ?: 0L,
                 maxFreqHz = data["${bus.basePath}/max_freq"]?.toLongOrNull() ?: 0L,
                 governor = data["${bus.basePath}/governor"]?.trim()?.takeIf { it.isNotEmpty() },
             )
@@ -856,8 +900,14 @@ class KernelRepository(
         val apiVoltMv = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)?.takeIf { it > 0 }
 
         val rawCurr = data["/sys/class/power_supply/battery/current_now"]?.toLongOrNull()
-        // Linux power_supply ABI reports current_now in microamperes (µA).
-        val sysCurrMa = rawCurr?.let { (it / 1000L).toInt() }
+        // Standard Linux power_supply reports µA; Samsung Exynos 9810 sec_battery reports mA.
+        val sysCurrMa = rawCurr?.let {
+            if (profile.socFamily == SocFamily.EXYNOS_9810 && abs(it) < 20_000L) {
+                it.toInt()
+            } else {
+                (it / 1000L).toInt()
+            }
+        }
         val apiCurrMa = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
             ?.takeIf { it != Int.MIN_VALUE }
             ?.let { it / 1000 }
@@ -1076,6 +1126,8 @@ class KernelRepository(
             }
             for (c in profile.clusters) {
                 cmds.appendLine("echo 500 > ${RootShell.shellQuote("${c.basePath}/schedutil/rate_limit_us")} 2>/dev/null || true")
+                cmds.appendLine("echo 500 > ${RootShell.shellQuote("${c.basePath}/schedutil/up_rate_limit_us")} 2>/dev/null || true")
+                cmds.appendLine("echo 5000 > ${RootShell.shellQuote("${c.basePath}/schedutil/down_rate_limit_us")} 2>/dev/null || true")
             }
             if (profile.gpu.backend == GpuBackend.PIXEL_MALI) {
                 val g = profile.gpu.basePath
@@ -1092,6 +1144,16 @@ class KernelRepository(
                     ?: profile.gpu.availableFreqsKhz.getOrNull(profile.gpu.availableFreqsKhz.size / 3)
                 if (floorKhz != null) {
                     cmds.appendLine("echo $floorKhz > ${RootShell.shellQuote("$g/scaling_min_freq")} 2>/dev/null || true")
+                }
+            } else if (profile.gpu.backend == GpuBackend.EXYNOS_MALI) {
+                val g = profile.gpu.basePath
+                val floorKhz = profile.gpu.availableFreqsKhz.firstOrNull { it >= 338000L }
+                    ?: profile.gpu.availableFreqsKhz.getOrNull(1)
+                if (floorKhz != null) {
+                    cmds.appendLine("echo $floorKhz > ${RootShell.shellQuote("$g/${profile.gpu.minClockNode}")} 2>/dev/null || true")
+                }
+                if (profile.gpu.hasHighspeedLoad) {
+                    cmds.appendLine("echo 75 > ${RootShell.shellQuote("$g/highspeed_load")} 2>/dev/null || true")
                 }
             }
             if (profile.features.virtualization.hasKvmHaltPoll) {
@@ -1110,6 +1172,8 @@ class KernelRepository(
             }
             for (c in profile.clusters) {
                 cmds.appendLine("echo 2000 > ${RootShell.shellQuote("${c.basePath}/schedutil/rate_limit_us")} 2>/dev/null || true")
+                cmds.appendLine("echo 2000 > ${RootShell.shellQuote("${c.basePath}/schedutil/up_rate_limit_us")} 2>/dev/null || true")
+                cmds.appendLine("echo 5000 > ${RootShell.shellQuote("${c.basePath}/schedutil/down_rate_limit_us")} 2>/dev/null || true")
             }
             if (profile.gpu.backend == GpuBackend.PIXEL_MALI) {
                 val g = profile.gpu.basePath
@@ -1124,6 +1188,15 @@ class KernelRepository(
                 }
                 profile.gpu.availableFreqsKhz.firstOrNull()?.let { minKhz ->
                     cmds.appendLine("echo $minKhz > ${RootShell.shellQuote("$g/scaling_min_freq")} 2>/dev/null || true")
+                }
+            } else if (profile.gpu.backend == GpuBackend.EXYNOS_MALI) {
+                val g = profile.gpu.basePath
+                val unlockMin = if (profile.gpu.minClockNode == "dvfs_min_lock") "0" else profile.gpu.availableFreqsKhz.firstOrNull()?.toString()
+                if (unlockMin != null) {
+                    cmds.appendLine("echo $unlockMin > ${RootShell.shellQuote("$g/${profile.gpu.minClockNode}")} 2>/dev/null || true")
+                }
+                if (profile.gpu.hasHighspeedLoad) {
+                    cmds.appendLine("echo 98 > ${RootShell.shellQuote("$g/highspeed_load")} 2>/dev/null || true")
                 }
             }
             if (profile.features.virtualization.hasKvmHaltPoll) {
@@ -1291,8 +1364,12 @@ class KernelRepository(
         val out = RootShell.exec(
             """
             SVC=$(getprop init.svc.vendor.thermal-hal 2>/dev/null || true)
+            CTRL=$(getprop vendor.disable.thermalhal.control 2>/dev/null || true)
+            PROF=$(getprop vendor.thermal.VIRTUAL-SKIN-CPU-HIGH.profile 2>/dev/null || true)
             $tripCmd
             echo "SVC=${'$'}SVC"
+            echo "CTRL=${'$'}CTRL"
+            echo "PROF=${'$'}PROF"
             echo "TRIP=${'$'}TRIP"
             """.trimIndent()
         ).stdout
@@ -1301,85 +1378,192 @@ class KernelRepository(
             if (i > 0) l.substring(0, i) to l.substring(i + 1).trim() else null
         }.toMap()
         val svc = kv["SVC"].orEmpty()
+        val ctrl = kv["CTRL"].orEmpty()
+        val prof = kv["PROF"].orEmpty()
         val trip = kv["TRIP"]?.toIntOrNull()
+        if (!profile.thermalControl.hasThermalHal && trip != null) {
+            return when {
+                trip >= 98000 -> ThermalMode.BYPASS
+                trip >= 90000 -> ThermalMode.RELAXED
+                else -> ThermalMode.STOCK
+            }
+        }
+        val ctrlDisabled = ctrl == "1" || ctrl.equals("true", ignoreCase = true)
         return when {
-            svc == "stopped" && trip != null && trip >= 99000 -> ThermalMode.BYPASS
-            svc == "stopped" -> ThermalMode.RELAXED
+            ctrlDisabled || svc == "stopped" -> ThermalMode.BYPASS
+            prof == "game" -> ThermalMode.RELAXED
             else -> ThermalMode.STOCK
         }
     }
 
     /**
-     * Adjusts Pixel soft thermal throttling without ever touching 115°C hardware hot/critical trips.
+     * Adjusts soft thermal throttling without ever touching 115°C hardware hot/critical trips.
+     * Supports Pixel vendor.thermal-hal and Exynos TMU/IPA passive control trips.
      * Session-only by design — resets to Stock automatically on reboot.
      */
     suspend fun setThermalMode(profile: HardwareProfile, mode: ThermalMode): Pair<Boolean, ThermalMode> {
         if (!RootShell.isRootAvailable || !profile.thermalControl.supported) {
             return false to ThermalMode.STOCK
         }
-        val cmd = when (mode) {
-            ThermalMode.STOCK -> """
-                for z in /sys/class/thermal/thermal_zone*; do
-                  [ -r "${'$'}z/type" ] && [ -w "${'$'}z/trip_point_2_temp" ] || continue
-                  t=''; pt=''
-                  IFS= read -r t < "${'$'}z/type" 2>/dev/null
-                  IFS= read -r pt < "${'$'}z/trip_point_2_type" 2>/dev/null
-                  [ "${'$'}pt" = "passive" ] || continue
-                  case "${'$'}t" in
-                    BIG|MID) echo 95000 > "${'$'}z/trip_point_2_temp" 2>/dev/null || true ;;
-                    LITTLE|G3D) echo 100000 > "${'$'}z/trip_point_2_temp" 2>/dev/null || true ;;
-                  esac
-                done
-                start vendor.thermal-hal 2>/dev/null || true
-            """.trimIndent()
+        val cmd = if (!profile.thermalControl.hasThermalHal) {
+            // Exynos TMU / IPA thermal control (adjusts passive trip_point_2_temp & sustainable_power;
+            // leaves 115°C hardware trip_point_7 hot safety untouched).
+            when (mode) {
+                ThermalMode.STOCK -> """
+                    for z in /sys/class/thermal/thermal_zone*; do
+                      [ -r "${'$'}z/type" ] && [ -w "${'$'}z/trip_point_2_temp" ] || continue
+                      t=''; pt=''
+                      IFS= read -r t < "${'$'}z/type" 2>/dev/null
+                      IFS= read -r pt < "${'$'}z/trip_point_2_type" 2>/dev/null
+                      [ "${'$'}pt" = "passive" ] || continue
+                      case "${'$'}t" in
+                        BIG)
+                          echo 85000 > "${'$'}z/trip_point_2_temp" 2>/dev/null || true
+                          [ -w "${'$'}z/sustainable_power" ] && echo 2000 > "${'$'}z/sustainable_power" 2>/dev/null || true
+                          ;;
+                        G3D)
+                          echo 90000 > "${'$'}z/trip_point_2_temp" 2>/dev/null || true
+                          [ -w "${'$'}z/sustainable_power" ] && echo 2000 > "${'$'}z/sustainable_power" 2>/dev/null || true
+                          ;;
+                      esac
+                    done
+                """.trimIndent()
 
-            ThermalMode.RELAXED -> """
-                stop vendor.thermal-hal 2>/dev/null || true
-                for c in /sys/class/thermal/cooling_device*; do
-                  [ -r "${'$'}c/type" ] && [ -w "${'$'}c/cur_state" ] || continue
-                  ct=''; IFS= read -r ct < "${'$'}c/type" 2>/dev/null
-                  case "${'$'}ct" in
-                    thermal-cpufreq-*|thermal-uclamp-*|thermal-gpufreq-*)
-                      echo 0 > "${'$'}c/cur_state" 2>/dev/null || true
-                      ;;
-                  esac
-                done
-                for z in /sys/class/thermal/thermal_zone*; do
-                  [ -r "${'$'}z/type" ] && [ -w "${'$'}z/trip_point_2_temp" ] || continue
-                  t=''; pt=''
-                  IFS= read -r t < "${'$'}z/type" 2>/dev/null
-                  IFS= read -r pt < "${'$'}z/trip_point_2_type" 2>/dev/null
-                  [ "${'$'}pt" = "passive" ] || continue
-                  case "${'$'}t" in
-                    BIG|MID) echo 95000 > "${'$'}z/trip_point_2_temp" 2>/dev/null || true ;;
-                    LITTLE|G3D) echo 100000 > "${'$'}z/trip_point_2_temp" 2>/dev/null || true ;;
-                  esac
-                done
-            """.trimIndent()
+                ThermalMode.RELAXED -> """
+                    for c in /sys/class/thermal/cooling_device*; do
+                      [ -r "${'$'}c/type" ] && [ -w "${'$'}c/cur_state" ] || continue
+                      ct=''; IFS= read -r ct < "${'$'}c/type" 2>/dev/null
+                      case "${'$'}ct" in
+                        thermal-cpufreq-*|thermal-gpufreq-*)
+                          echo 0 > "${'$'}c/cur_state" 2>/dev/null || true
+                          ;;
+                      esac
+                    done
+                    for z in /sys/class/thermal/thermal_zone*; do
+                      [ -r "${'$'}z/type" ] && [ -w "${'$'}z/trip_point_2_temp" ] || continue
+                      t=''; pt=''
+                      IFS= read -r t < "${'$'}z/type" 2>/dev/null
+                      IFS= read -r pt < "${'$'}z/trip_point_2_type" 2>/dev/null
+                      [ "${'$'}pt" = "passive" ] || continue
+                      case "${'$'}t" in
+                        BIG)
+                          echo 93000 > "${'$'}z/trip_point_2_temp" 2>/dev/null || true
+                          [ -w "${'$'}z/sustainable_power" ] && echo 3000 > "${'$'}z/sustainable_power" 2>/dev/null || true
+                          ;;
+                        G3D)
+                          echo 96000 > "${'$'}z/trip_point_2_temp" 2>/dev/null || true
+                          [ -w "${'$'}z/sustainable_power" ] && echo 3000 > "${'$'}z/sustainable_power" 2>/dev/null || true
+                          ;;
+                      esac
+                    done
+                """.trimIndent()
 
-            ThermalMode.BYPASS -> """
-                stop vendor.thermal-hal 2>/dev/null || true
-                for c in /sys/class/thermal/cooling_device*; do
-                  [ -r "${'$'}c/type" ] && [ -w "${'$'}c/cur_state" ] || continue
-                  ct=''; IFS= read -r ct < "${'$'}c/type" 2>/dev/null
-                  case "${'$'}ct" in
-                    thermal-cpufreq-*|thermal-uclamp-*|thermal-gpufreq-*|chg_mdis|dc_icl)
-                      echo 0 > "${'$'}c/cur_state" 2>/dev/null || true
-                      ;;
-                  esac
-                done
-                for z in /sys/class/thermal/thermal_zone*; do
-                  [ -r "${'$'}z/type" ] && [ -w "${'$'}z/trip_point_2_temp" ] || continue
-                  t=''; pt=''
-                  IFS= read -r t < "${'$'}z/type" 2>/dev/null
-                  IFS= read -r pt < "${'$'}z/trip_point_2_type" 2>/dev/null
-                  [ "${'$'}pt" = "passive" ] || continue
-                  case "${'$'}t" in
-                    BIG|MID) echo 100000 > "${'$'}z/trip_point_2_temp" 2>/dev/null || true ;;
-                    LITTLE|G3D) echo 105000 > "${'$'}z/trip_point_2_temp" 2>/dev/null || true ;;
-                  esac
-                done
-            """.trimIndent()
+                ThermalMode.BYPASS -> """
+                    for c in /sys/class/thermal/cooling_device*; do
+                      [ -r "${'$'}c/type" ] && [ -w "${'$'}c/cur_state" ] || continue
+                      ct=''; IFS= read -r ct < "${'$'}c/type" 2>/dev/null
+                      case "${'$'}ct" in
+                        thermal-cpufreq-*|thermal-gpufreq-*)
+                          echo 0 > "${'$'}c/cur_state" 2>/dev/null || true
+                          ;;
+                      esac
+                    done
+                    for z in /sys/class/thermal/thermal_zone*; do
+                      [ -r "${'$'}z/type" ] && [ -w "${'$'}z/trip_point_2_temp" ] || continue
+                      t=''; pt=''
+                      IFS= read -r t < "${'$'}z/type" 2>/dev/null
+                      IFS= read -r pt < "${'$'}z/trip_point_2_type" 2>/dev/null
+                      [ "${'$'}pt" = "passive" ] || continue
+                      case "${'$'}t" in
+                        BIG)
+                          echo 100000 > "${'$'}z/trip_point_2_temp" 2>/dev/null || true
+                          [ -w "${'$'}z/sustainable_power" ] && echo 4500 > "${'$'}z/sustainable_power" 2>/dev/null || true
+                          ;;
+                        G3D)
+                          echo 105000 > "${'$'}z/trip_point_2_temp" 2>/dev/null || true
+                          [ -w "${'$'}z/sustainable_power" ] && echo 4500 > "${'$'}z/sustainable_power" 2>/dev/null || true
+                          ;;
+                      esac
+                    done
+                """.trimIndent()
+            }
+        } else {
+            // Pixel thermal-hal control: NEVER leave vendor.thermal-hal stopped, because
+            // camera.provider / face-service / hal_usb / hal_power block on IThermal/default.
+            // Use Pixel's native game profile props (Relaxed) and vendor.disable.thermalhal.control=1
+            // + clean restart (Bypass Soft) so IThermal/default stays alive and responsive.
+            when (mode) {
+                ThermalMode.STOCK -> """
+                    PREV=$(getprop vendor.disable.thermalhal.control 2>/dev/null || true)
+                    SVC=$(getprop init.svc.vendor.thermal-hal 2>/dev/null || true)
+                    setprop vendor.thermal.VIRTUAL-SKIN-CPU-LIGHT-ODPM.profile "" 2>/dev/null || true
+                    setprop vendor.thermal.VIRTUAL-SKIN-CPU-MID.profile "" 2>/dev/null || true
+                    setprop vendor.thermal.VIRTUAL-SKIN-CPU-ODPM.profile "" 2>/dev/null || true
+                    setprop vendor.thermal.VIRTUAL-SKIN-CPU-HIGH.profile "" 2>/dev/null || true
+                    setprop vendor.disable.thermalhal.control 0 2>/dev/null || true
+                    if [ "${'$'}PREV" = "1" ] || [ "${'$'}PREV" = "true" ] || [ "${'$'}SVC" != "running" ]; then
+                      stop vendor.thermal-hal 2>/dev/null || true
+                      start vendor.thermal-hal 2>/dev/null || true
+                      i=0
+                      while [ "${'$'}i" -lt 15 ] && [ "$(getprop init.svc.vendor.thermal-hal 2>/dev/null)" != "running" ]; do
+                        sleep 0.1
+                        i=$((i + 1))
+                      done
+                    fi
+                """.trimIndent()
+
+                ThermalMode.RELAXED -> """
+                    PREV=$(getprop vendor.disable.thermalhal.control 2>/dev/null || true)
+                    SVC=$(getprop init.svc.vendor.thermal-hal 2>/dev/null || true)
+                    setprop vendor.disable.thermalhal.control 0 2>/dev/null || true
+                    setprop vendor.thermal.VIRTUAL-SKIN-CPU-LIGHT-ODPM.profile game 2>/dev/null || true
+                    setprop vendor.thermal.VIRTUAL-SKIN-CPU-MID.profile game 2>/dev/null || true
+                    setprop vendor.thermal.VIRTUAL-SKIN-CPU-ODPM.profile game 2>/dev/null || true
+                    setprop vendor.thermal.VIRTUAL-SKIN-CPU-HIGH.profile game 2>/dev/null || true
+                    if [ "${'$'}PREV" = "1" ] || [ "${'$'}PREV" = "true" ] || [ "${'$'}SVC" != "running" ]; then
+                      stop vendor.thermal-hal 2>/dev/null || true
+                      start vendor.thermal-hal 2>/dev/null || true
+                      i=0
+                      while [ "${'$'}i" -lt 15 ] && [ "$(getprop init.svc.vendor.thermal-hal 2>/dev/null)" != "running" ]; do
+                        sleep 0.1
+                        i=$((i + 1))
+                      done
+                    fi
+                    for c in /sys/class/thermal/cooling_device*; do
+                      [ -r "${'$'}c/type" ] && [ -w "${'$'}c/cur_state" ] || continue
+                      ct=''; IFS= read -r ct < "${'$'}c/type" 2>/dev/null
+                      case "${'$'}ct" in
+                        thermal-cpufreq-*|thermal-uclamp-*)
+                          echo 0 > "${'$'}c/cur_state" 2>/dev/null || true
+                          ;;
+                      esac
+                    done
+                """.trimIndent()
+
+                ThermalMode.BYPASS -> """
+                    PREV=$(getprop vendor.disable.thermalhal.control 2>/dev/null || true)
+                    SVC=$(getprop init.svc.vendor.thermal-hal 2>/dev/null || true)
+                    setprop vendor.disable.thermalhal.control 1 2>/dev/null || true
+                    if [ "${'$'}SVC" != "running" ] || { [ "${'$'}PREV" != "1" ] && [ "${'$'}PREV" != "true" ]; }; then
+                      stop vendor.thermal-hal 2>/dev/null || true
+                      start vendor.thermal-hal 2>/dev/null || true
+                      i=0
+                      while [ "${'$'}i" -lt 15 ] && [ "$(getprop init.svc.vendor.thermal-hal 2>/dev/null)" != "running" ]; do
+                        sleep 0.1
+                        i=$((i + 1))
+                      done
+                    fi
+                    for c in /sys/class/thermal/cooling_device*; do
+                      [ -r "${'$'}c/type" ] && [ -w "${'$'}c/cur_state" ] || continue
+                      ct=''; IFS= read -r ct < "${'$'}c/type" 2>/dev/null
+                      case "${'$'}ct" in
+                        thermal-cpufreq-*|thermal-uclamp-*|thermal-gpufreq-*|chg_mdis|dc_icl)
+                          echo 0 > "${'$'}c/cur_state" 2>/dev/null || true
+                          ;;
+                      esac
+                    done
+                """.trimIndent()
+            }
         }
         val ok = RootShell.exec(cmd).ok
         val verified = readThermalMode(profile)
@@ -1413,6 +1597,8 @@ class KernelRepository(
                     if ("schedutil" in c.availableGovernors) {
                         writes += "${c.basePath}/scaling_governor" to "schedutil"
                         writes += "${c.basePath}/schedutil/rate_limit_us" to "2000"
+                        writes += "${c.basePath}/schedutil/up_rate_limit_us" to "2000"
+                        writes += "${c.basePath}/schedutil/down_rate_limit_us" to "5000"
                     }
                 }
                 if (profile.gpu.backend == GpuBackend.PIXEL_MALI) {
@@ -1425,11 +1611,20 @@ class KernelRepository(
                     if (profile.gpu.hasDvfsPeriod) writes += "${profile.gpu.basePath}/dvfs_period" to "20"
                     if (profile.gpu.hasShaderPwroffTimeout) writes += "${profile.gpu.basePath}/mcu_shader_pwroff_timeout" to "800"
                     if (profile.gpu.hasIdleHysteresis) writes += "${profile.gpu.basePath}/idle_hysteresis_time" to "1000"
+                } else if (profile.gpu.backend == GpuBackend.EXYNOS_MALI) {
+                    val unlockMin = if (profile.gpu.minClockNode == "dvfs_min_lock") "0" else profile.gpu.availableFreqsKhz.firstOrNull()?.toString()
+                    val unlockMax = if (profile.gpu.maxClockNode == "dvfs_max_lock") "0" else profile.gpu.availableFreqsKhz.lastOrNull()?.toString()
+                    unlockMin?.let { writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to it }
+                    unlockMax?.let { writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to it }
+                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "98"
                 }
                 for (bus in listOfNotNull(mifBus, dsuBus, bciBus)) {
-                    bus.availableFreqsHz.firstOrNull()?.let { writes += "${bus.basePath}/min_freq" to it.toString() }
-                    bus.availableFreqsHz.lastOrNull()?.let { writes += "${bus.basePath}/max_freq" to it.toString() }
+                    bus.availableFreqsHz.firstOrNull()?.let { writes += "${bus.basePath}/${bus.minFreqNode}" to it.toString() }
+                    if (bus.maxFreqWritable) {
+                        bus.availableFreqsHz.lastOrNull()?.let { writes += "${bus.basePath}/max_freq" to it.toString() }
+                    }
                 }
+                profile.blockDevice?.let { writes += "/sys/block/$it/queue/rq_affinity" to "1" }
                 if (profile.hasPowerEfficientWq) writes += "/sys/module/workqueue/parameters/power_efficient" to "Y"
                 if (profile.features.hasBbr) {
                     writes += "/proc/sys/net/ipv4/tcp_congestion_control" to "bbr"
@@ -1456,6 +1651,8 @@ class KernelRepository(
                     if ("schedutil" in c.availableGovernors) {
                         writes += "${c.basePath}/scaling_governor" to "schedutil"
                         writes += "${c.basePath}/schedutil/rate_limit_us" to "4000"
+                        writes += "${c.basePath}/schedutil/up_rate_limit_us" to "4000"
+                        writes += "${c.basePath}/schedutil/down_rate_limit_us" to "2000"
                     }
                 }
                 if (profile.gpu.backend == GpuBackend.PIXEL_MALI && profile.gpu.availableFreqsKhz.size > 4) {
@@ -1464,11 +1661,20 @@ class KernelRepository(
                     writes += "${profile.gpu.basePath}/scaling_max_freq" to cap.toString()
                     if (profile.gpu.hasDvfsPeriod) writes += "${profile.gpu.basePath}/dvfs_period" to "20"
                     if (profile.gpu.hasShaderPwroffTimeout) writes += "${profile.gpu.basePath}/mcu_shader_pwroff_timeout" to "800"
+                } else if (profile.gpu.backend == GpuBackend.EXYNOS_MALI && profile.gpu.availableFreqsKhz.size > 3) {
+                    val unlockMin = if (profile.gpu.minClockNode == "dvfs_min_lock") "0" else profile.gpu.availableFreqsKhz.first().toString()
+                    val cap = profile.gpu.availableFreqsKhz[(profile.gpu.availableFreqsKhz.size * 3) / 4]
+                    writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to unlockMin
+                    writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to cap.toString()
+                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "98"
                 }
                 for (bus in listOfNotNull(mifBus, dsuBus, bciBus)) {
-                    bus.availableFreqsHz.firstOrNull()?.let { writes += "${bus.basePath}/min_freq" to it.toString() }
-                    bus.availableFreqsHz.lastOrNull()?.let { writes += "${bus.basePath}/max_freq" to it.toString() }
+                    bus.availableFreqsHz.firstOrNull()?.let { writes += "${bus.basePath}/${bus.minFreqNode}" to it.toString() }
+                    if (bus.maxFreqWritable) {
+                        bus.availableFreqsHz.lastOrNull()?.let { writes += "${bus.basePath}/max_freq" to it.toString() }
+                    }
                 }
+                profile.blockDevice?.let { writes += "/sys/block/$it/queue/rq_affinity" to "1" }
                 if (profile.hasPowerEfficientWq) writes += "/sys/module/workqueue/parameters/power_efficient" to "Y"
                 ThermalMode.STOCK
             }
@@ -1485,6 +1691,8 @@ class KernelRepository(
                     if ("schedutil" in c.availableGovernors) {
                         writes += "${c.basePath}/scaling_governor" to "schedutil"
                         writes += "${c.basePath}/schedutil/rate_limit_us" to "1000"
+                        writes += "${c.basePath}/schedutil/up_rate_limit_us" to "1000"
+                        writes += "${c.basePath}/schedutil/down_rate_limit_us" to "5000"
                     }
                 }
                 if (profile.gpu.backend == GpuBackend.PIXEL_MALI) {
@@ -1496,15 +1704,27 @@ class KernelRepository(
                     }
                     if (profile.gpu.hasDvfsPeriod) writes += "${profile.gpu.basePath}/dvfs_period" to "10"
                     if (profile.gpu.hasShaderPwroffTimeout) writes += "${profile.gpu.basePath}/mcu_shader_pwroff_timeout" to "2500"
+                } else if (profile.gpu.backend == GpuBackend.EXYNOS_MALI && profile.gpu.availableFreqsKhz.size > 2) {
+                    val gpuFloor = profile.gpu.availableFreqsKhz.firstOrNull { it >= 338_000L }
+                        ?: profile.gpu.availableFreqsKhz[1]
+                    val unlockMax = if (profile.gpu.maxClockNode == "dvfs_max_lock") "0" else profile.gpu.availableFreqsKhz.last().toString()
+                    writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to gpuFloor.toString()
+                    writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to unlockMax
+                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "85"
                 }
                 mifBus?.let { bus ->
-                    findBusFreqAtLeast(bus, 1_014_000L)?.let { writes += "${bus.basePath}/min_freq" to it.toString() }
-                    bus.availableFreqsHz.lastOrNull()?.let { writes += "${bus.basePath}/max_freq" to it.toString() }
+                    findBusFreqAtLeast(bus, 1_014_000L)?.let { writes += "${bus.basePath}/${bus.minFreqNode}" to it.toString() }
+                    if (bus.maxFreqWritable) {
+                        bus.availableFreqsHz.lastOrNull()?.let { writes += "${bus.basePath}/max_freq" to it.toString() }
+                    }
                 }
                 dsuBus?.let { bus ->
-                    findBusFreqAtLeast(bus, 970_000L)?.let { writes += "${bus.basePath}/min_freq" to it.toString() }
-                    bus.availableFreqsHz.lastOrNull()?.let { writes += "${bus.basePath}/max_freq" to it.toString() }
+                    findBusFreqAtLeast(bus, 970_000L)?.let { writes += "${bus.basePath}/${bus.minFreqNode}" to it.toString() }
+                    if (bus.maxFreqWritable) {
+                        bus.availableFreqsHz.lastOrNull()?.let { writes += "${bus.basePath}/max_freq" to it.toString() }
+                    }
                 }
+                profile.blockDevice?.let { writes += "/sys/block/$it/queue/rq_affinity" to "2" }
                 if (profile.hasPowerEfficientWq) writes += "/sys/module/workqueue/parameters/power_efficient" to "N"
                 ThermalMode.STOCK
             }
@@ -1523,6 +1743,8 @@ class KernelRepository(
                     if ("schedutil" in c.availableGovernors) {
                         writes += "${c.basePath}/scaling_governor" to "schedutil"
                         writes += "${c.basePath}/schedutil/rate_limit_us" to "500"
+                        writes += "${c.basePath}/schedutil/up_rate_limit_us" to "500"
+                        writes += "${c.basePath}/schedutil/down_rate_limit_us" to "5000"
                     }
                 }
                 if (profile.gpu.backend == GpuBackend.PIXEL_MALI && profile.gpu.availableFreqsKhz.size > 3) {
@@ -1533,15 +1755,27 @@ class KernelRepository(
                     if (profile.gpu.hasDvfsPeriod) writes += "${profile.gpu.basePath}/dvfs_period" to "8"
                     if (profile.gpu.hasShaderPwroffTimeout) writes += "${profile.gpu.basePath}/mcu_shader_pwroff_timeout" to "4000"
                     if (profile.gpu.hasIdleHysteresis) writes += "${profile.gpu.basePath}/idle_hysteresis_time" to "4000"
+                } else if (profile.gpu.backend == GpuBackend.EXYNOS_MALI && profile.gpu.availableFreqsKhz.size > 2) {
+                    val floor = profile.gpu.availableFreqsKhz.firstOrNull { it >= 377_000L }
+                        ?: profile.gpu.availableFreqsKhz[profile.gpu.availableFreqsKhz.size / 2]
+                    val unlockMax = if (profile.gpu.maxClockNode == "dvfs_max_lock") "0" else profile.gpu.availableFreqsKhz.last().toString()
+                    writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to floor.toString()
+                    writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to unlockMax
+                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "75"
                 }
                 mifBus?.let { bus ->
-                    findBusFreqAtLeast(bus, 1_352_000L)?.let { writes += "${bus.basePath}/min_freq" to it.toString() }
-                    bus.availableFreqsHz.lastOrNull()?.let { writes += "${bus.basePath}/max_freq" to it.toString() }
+                    findBusFreqAtLeast(bus, 1_352_000L)?.let { writes += "${bus.basePath}/${bus.minFreqNode}" to it.toString() }
+                    if (bus.maxFreqWritable) {
+                        bus.availableFreqsHz.lastOrNull()?.let { writes += "${bus.basePath}/max_freq" to it.toString() }
+                    }
                 }
                 dsuBus?.let { bus ->
-                    findBusFreqAtLeast(bus, 1_197_000L)?.let { writes += "${bus.basePath}/min_freq" to it.toString() }
-                    bus.availableFreqsHz.lastOrNull()?.let { writes += "${bus.basePath}/max_freq" to it.toString() }
+                    findBusFreqAtLeast(bus, 1_197_000L)?.let { writes += "${bus.basePath}/${bus.minFreqNode}" to it.toString() }
+                    if (bus.maxFreqWritable) {
+                        bus.availableFreqsHz.lastOrNull()?.let { writes += "${bus.basePath}/max_freq" to it.toString() }
+                    }
                 }
+                profile.blockDevice?.let { writes += "/sys/block/$it/queue/rq_affinity" to "2" }
                 if (profile.hasPowerEfficientWq) writes += "/sys/module/workqueue/parameters/power_efficient" to "N"
                 if (profile.features.virtualization.hasThp) {
                     writes += "/sys/kernel/mm/transparent_hugepage/enabled" to "madvise"

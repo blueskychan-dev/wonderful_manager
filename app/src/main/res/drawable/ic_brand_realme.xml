@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Clean geometric realme "r" emblem -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M7,20V10.5C7,6.36 10.36,3 14.5,3H18V6.8H14.5C12.46,6.8 10.8,8.46 10.8,10.5V20H7Z" />
+</vector>

@@ -273,7 +273,7 @@ fun PowerScreen(
                         text = if (!state.hasRoot) {
                             "Root access is required to inspect and control hardware charging limits."
                         } else {
-                            "Google charger sysfs controls were not detected on this kernel. Flash Wonderful Kernel for hardware bypass charging, wattage limits, and voltage ceiling controls."
+                            "Wonderful Kernel charger sysfs controls were not detected on this kernel. Flash Wonderful Kernel for hardware bypass charging, wattage limits, and voltage ceiling controls."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -283,7 +283,7 @@ fun PowerScreen(
                     if (hw.charger.hasBypassCharging) {
                         SwitchSettingRow(
                             title = "Hardware bypass charging",
-                            subtitle = "Votes 0 mA on buck + USB-PD PPS so USB powers the phone directly without heating the battery",
+                            subtitle = "Stops battery charging while keeping the USB buck active so the adapter powers the phone directly without heating the battery",
                             checked = snap?.battery?.bypassCharging == true,
                             enabled = state.hasRoot,
                             tip = SettingTips.bypassCharging,

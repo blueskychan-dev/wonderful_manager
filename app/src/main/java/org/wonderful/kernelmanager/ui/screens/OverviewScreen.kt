@@ -187,7 +187,8 @@ fun OverviewScreen(
                                 }
                             }
                             val versionLine = listOfNotNull(
-                                wb?.version?.let { if (it.first().isDigit()) "v$it" else it },
+                                (wb?.version ?: build.inferredVersion)?.let { if (it.first().isDigit()) "v$it" else it },
+                                build.buildNumber,
                                 (wb?.developer ?: build.builder)?.let { "by $it" },
                             ).joinToString(" · ")
                             if (versionLine.isNotEmpty()) {
@@ -478,7 +479,7 @@ fun OverviewScreen(
                 val activePreset = TuningProfile.entries.find { it.title == state.bootSettings.activeProfile }
                 if (activePreset != null) {
                     Text(
-                        text = activePreset.subtitle,
+                        text = activePreset.subtitleFor(hw.socFamily),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

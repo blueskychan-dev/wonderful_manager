@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Clean geometric ZTE wordmark -->
+    <!-- Z -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M0.8,8.2H7.6V9.8L3.0,14.2H7.6V15.8H0.8V14.2L5.4,9.8H0.8Z" />
+    <!-- T -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M8.6,8.2H15.4V9.8H12.9V15.8H11.1V9.8H8.6Z" />
+    <!-- E -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M16.4,8.2H23.2V9.8H18.2V11.2H22.4V12.8H18.2V14.2H23.2V15.8H16.4Z" />
+</vector>

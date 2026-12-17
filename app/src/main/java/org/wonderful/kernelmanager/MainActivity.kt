@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -100,6 +101,7 @@ import org.wonderful.kernelmanager.ui.screens.MonitorScreen
 import org.wonderful.kernelmanager.ui.screens.OverviewScreen
 import org.wonderful.kernelmanager.ui.screens.PowerScreen
 import org.wonderful.kernelmanager.ui.screens.SystemScreen
+import org.wonderful.kernelmanager.ui.screens.ThemeDialog
 import org.wonderful.kernelmanager.ui.screens.TuneScreen
 import org.wonderful.kernelmanager.ui.theme.WonderfulTheme
 
@@ -117,8 +119,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            WonderfulTheme {
-                WonderfulApp(vm = vm)
+            val state by vm.state.collectAsStateWithLifecycle()
+            WonderfulTheme(config = state.themeConfig) {
+                WonderfulApp(vm = vm, state = state)
             }
         }
     }
@@ -126,11 +129,11 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WonderfulApp(vm: MainViewModel) {
-    val state by vm.state.collectAsStateWithLifecycle()
+private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.ui.MainUiState) {
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showAbout by remember { mutableStateOf(false) }
+    var showThemeDialog by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -186,6 +189,17 @@ private fun WonderfulApp(vm: MainViewModel) {
 
     if (showAbout) {
         AboutDialog(onDismiss = { showAbout = false })
+    }
+
+    if (showThemeDialog) {
+        ThemeDialog(
+            config = state.themeConfig,
+            onSetMode = vm::setThemeMode,
+            onSetColorSource = vm::setThemeColorSource,
+            onSetSeedColor = vm::setThemeSeedColor,
+            onReset = vm::resetTheme,
+            onDismiss = { showThemeDialog = false },
+        )
     }
 
     if (state.flashState.stage != FlashStage.IDLE) {
@@ -277,6 +291,12 @@ private fun WonderfulApp(vm: MainViewModel) {
                             expanded = overflowOpen,
                             onDismissRequest = { overflowOpen = false },
                         ) {
+                            DropdownMenuItem(
+                                text = { Text("Theme & colors") },
+                                leadingIcon = { Icon(Icons.Rounded.Palette, contentDescription = null) },
+                                onClick = { overflowOpen = false; showThemeDialog = true },
+                            )
+                            HorizontalDivider()
                             DropdownMenuItem(
                                 text = { Text("Import profile") },
                                 leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
@@ -387,6 +407,8 @@ private fun WonderfulApp(vm: MainViewModel) {
                         onSetApplyVoltageOnBoot = vm::setApplyVoltageOnBoot,
                         onSetBootDelay = vm::setBootDelay,
                         onClearSaved = vm::clearSavedSettings,
+                        onSetThemeMode = vm::setThemeMode,
+                        onOpenThemePicker = { showThemeDialog = true },
                     )
                 }
                 }

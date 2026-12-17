@@ -1,6 +1,9 @@
 package org.wonderful.kernelmanager.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
@@ -19,6 +23,7 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NetworkCheck
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneIphone
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -46,10 +51,14 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import org.wonderful.kernelmanager.data.MemoryCleanMode
+import org.wonderful.kernelmanager.hardware.GpuBackend
 import org.wonderful.kernelmanager.ui.MainUiState
+import org.wonderful.kernelmanager.ui.theme.ThemeMode
 import org.wonderful.kernelmanager.ui.components.AlertBannerCard
 import org.wonderful.kernelmanager.ui.components.ChipSelector
 import org.wonderful.kernelmanager.ui.components.ExpandableSectionCard
@@ -92,6 +101,8 @@ fun SystemScreen(
     onSetApplyVoltageOnBoot: (Boolean) -> Unit,
     onSetBootDelay: (Int) -> Unit,
     onClearSaved: () -> Unit,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onOpenThemePicker: () -> Unit,
 ) {
     val hw = state.profile ?: return
     val sys = state.snapshot?.system
@@ -203,21 +214,34 @@ fun SystemScreen(
             }
         }
 
-        // 2. iDroid & Virtualization (KVM / pKVM)
+        // 2. Virtualization (KVM / QEMU / containers; iDroid on >= 5.10)
         item {
+            val kParts = hw.features.kernelRelease.split('.')
+            val kMajor = kParts.getOrNull(0)?.toIntOrNull() ?: 0
+            val kMinor = kParts.getOrNull(1)?.toIntOrNull() ?: 0
+            val supportsIdroid = kMajor > 5 || (kMajor == 5 && kMinor >= 10)
+            val vmTip = if (supportsIdroid) SettingTips.idroidBoost else SettingTips.vmEmulationBoost
+            val vmSubtitle = when {
+                hw.gpu.backend == GpuBackend.EXYNOS_MALI ->
+                    "Disables phantom process killer, raises vm.max_map_count to 524k, enables THP madvise, tunes Mali floor (338 MHz, 75% highspeed), 500 us schedutil & KVM halt_poll"
+                supportsIdroid ->
+                    "Disables phantom process killer, raises vm.max_map_count to 524k, tunes Mali DVFS (8 ms poll, 467 MHz floor) & fast schedutil ramp"
+                else ->
+                    "Disables phantom process killer, raises vm.max_map_count to 524k, enables THP madvise, 500 us schedutil ramp & KVM halt_poll"
+            }
             ExpandableSectionCard(
                 title = "VMs & emulation",
                 subtitle = (if (state.idroidModeEnabled) "Mode on" else "Mode off") + " • ${virt.kvmMode}",
-                icon = Icons.Rounded.PhoneIphone,
-                tip = SettingTips.idroidBoost,
+                icon = if (supportsIdroid) Icons.Rounded.PhoneIphone else Icons.Rounded.Memory,
+                tip = vmTip,
                 initiallyExpanded = true,
             ) {
                 SwitchSettingRow(
                     title = "VM & emulation mode",
-                    subtitle = "Disables phantom process killer, raises vm.max_map_count to 524k, tunes Mali DVFS (8 ms poll, 467 MHz floor) & fast schedutil ramp",
+                    subtitle = vmSubtitle,
                     checked = state.idroidModeEnabled,
                     enabled = state.hasRoot && !state.busy,
-                    tip = SettingTips.idroidBoost,
+                    tip = vmTip,
                     onCheckedChange = onSetIdroidMode,
                 )
 
@@ -235,7 +259,7 @@ fun SystemScreen(
 
                 sys?.maxMapCount?.let { cur ->
                     ChipSelector(
-                        label = "vm.max_map_count (iDroid & large VMs)",
+                        label = if (supportsIdroid) "vm.max_map_count (iDroid & large VMs)" else "vm.max_map_count (KVM, QEMU & containers)",
                         selected = cur.toString(),
                         options = listOf("65530", "131072", "262144", "524288", "1048576"),
                         enabled = state.hasRoot,
@@ -248,7 +272,7 @@ fun SystemScreen(
                     ChipSelector(
                         label = "KVM halt_poll_ns (VM wakeup latency)",
                         selected = curNs.toString(),
-                        options = listOf("0", "50000", "200000", "400000"),
+                        options = listOf("0", "50000", "200000", "400000", "500000"),
                         enabled = state.hasRoot,
                         showCurrentValue = true,
                         onSelected = {
@@ -922,6 +946,52 @@ fun SystemScreen(
                     ),
                 ) {
                     Text("Clear all saved boot settings")
+                }
+            }
+        }
+
+        // 8. Appearance & Theme
+        item {
+            val theme = state.themeConfig
+            ExpandableSectionCard(
+                title = "Appearance & Theme",
+                subtitle = theme.summaryLabel(),
+                icon = Icons.Rounded.Palette,
+                initiallyExpanded = true,
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (mode in ThemeMode.entries) {
+                        FilterChip(
+                            selected = theme.mode == mode,
+                            onClick = { onSetThemeMode(mode) },
+                            label = { Text(mode.label) },
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                    )
+                    FilledTonalButton(
+                        onClick = onOpenThemePicker,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.Palette, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Customize accent & any color")
+                    }
                 }
             }
         }

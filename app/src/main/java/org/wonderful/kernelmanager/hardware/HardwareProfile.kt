@@ -62,6 +62,11 @@ data class GpuSpec(
     val hasDvfsPeriod: Boolean = false,
     val hasShaderPwroffTimeout: Boolean = false,
     val hasIdleHysteresis: Boolean = false,
+    val minClockNode: String = "min_clock",
+    val maxClockNode: String = "max_clock",
+    val hasHighspeedClock: Boolean = false,
+    val hasHighspeedLoad: Boolean = false,
+    val governorUsesIndex: Boolean = false,
 )
 
 data class DisplayControlSpec(
@@ -86,6 +91,8 @@ data class DevfreqBusSpec(
     val basePath: String,
     val availableFreqsHz: List<Long>,
     val availableGovernors: List<String>,
+    val minFreqNode: String = "min_freq",
+    val maxFreqWritable: Boolean = true,
 )
 
 data class MiscControlSpec(
@@ -144,7 +151,7 @@ data class ThermalControlSpec(
     val bigPassiveTripPath: String? = null,
 ) {
     val supported: Boolean
-        get() = hasThermalHal || hasCoolingDevices
+        get() = hasThermalHal || bigPassiveTripPath != null
 }
 
 data class KernelBuildDetails(
@@ -163,6 +170,20 @@ data class KernelBuildDetails(
     val builder: String? = null,
     /** Self-reported Wonderful build metadata, null if the kernel doesn't expose it. */
     val wonderfulBuild: WonderfulBuildInfo? = null,
+    /** Kernel build sequence number (e.g. "#10") from uname version. */
+    val buildNumber: String? = null,
+    /** Preemption & SMP model (e.g. "SMP PREEMPT") from uname version. */
+    val preemptModel: String? = null,
+    /** Detected LTO mode (e.g. "Clang Full LTO", "Clang ThinLTO", "GCC LTO"). */
+    val ltoMode: String? = null,
+    val hasRelr: Boolean = false,
+    val hasRamoops: Boolean = false,
+    val hasHugetlb: Boolean = false,
+    val hasKsm: Boolean = false,
+    val hasExynosKvmEl2: Boolean = false,
+    val inferredVersion: String? = null,
+    val inferredVariant: String? = null,
+    val configAvailable: Boolean = false,
 )
 
 data class VirtualizationInfo(
@@ -331,6 +352,22 @@ object HardwareDetector {
         Triple("mfc", "Video Codec (MFC)", "Other"),
     )
 
+    private val exynosWonderfulDomainMeta = listOf(
+        Triple("lit", "CPU Little (A55)", "CPU"),
+        Triple("big", "CPU Big (M3)", "CPU"),
+        Triple("g3d", "GPU (Mali-G72)", "GPU"),
+        Triple("mif", "Memory (MIF)", "Bus & Media"),
+        Triple("int", "Interconnect (INT)", "Bus & Media"),
+        Triple("disp", "Display (DPU)", "Bus & Media"),
+        Triple("cam", "Camera (CAM)", "Camera & NPU"),
+        Triple("intcam", "Camera Bus (INTCAM)", "Camera & NPU"),
+        Triple("iva", "Vision (IVA)", "Camera & NPU"),
+        Triple("score", "DSP (SCORE)", "Camera & NPU"),
+        Triple("fsys0", "Storage / USB (FSYS0)", "Other"),
+        Triple("aud", "Audio (AUD)", "Other"),
+        Triple("cp", "Modem (CP)", "Other"),
+    )
+
     private val exynosDomainMeta = listOf(
         Triple("big", "CPU Big (M3)", "big_margin_percent"),
         Triple("lit", "CPU Little (A55)", "lit_margin_percent"),
@@ -354,12 +391,13 @@ object HardwareDetector {
                 board.contains("zumapro") || board.contains("caimito") -> SocFamily.TENSOR_G4
             hardware.contains("gs101") || hardware.contains("gs201") ||
                 hardware.contains("zuma") || board.contains("shusky") || board.contains("pantah") -> SocFamily.TENSOR_LEGACY
-            hardware.contains("9810") || device in setOf("crownlte", "star2lte", "starlte") -> SocFamily.EXYNOS_9810
+            hardware.contains("9810") || board.contains("9810") || device in setOf("crownlte", "star2lte", "starlte") -> SocFamily.EXYNOS_9810
             else -> SocFamily.GENERIC
         }
 
         // Batch static existence checks in ONE zero-fork shell round-trip.
         val chargerDir = "/sys/devices/platform/google,charger"
+        val samsungChargerDir = "/sys/class/power_supply/battery"
         val existProbe = RootShell.existsAll(
             listOf(
                 "/sys/kernel/wonderful/volt_margin",
@@ -371,6 +409,11 @@ object HardwareDetector {
                 "$chargerDir/charge_voltage_limit_mv",
                 "$chargerDir/charge_stop_level",
                 "$chargerDir/charge_start_level",
+                "$samsungChargerDir/bypass_charging",
+                "$samsungChargerDir/charge_current_limit_ma",
+                "$samsungChargerDir/charge_voltage_limit_mv",
+                "$samsungChargerDir/charge_stop_level",
+                "$samsungChargerDir/charge_start_level",
                 "/sys/class/power_supply/battery/constant_charge_current_max",
                 "/sys/class/power_supply/main-charger/constant_charge_current_max",
                 "/sys/block/sda/queue/scheduler",
@@ -389,6 +432,9 @@ object HardwareDetector {
                 "/sys/kernel/mm/transparent_hugepage/enabled",
                 "/sys/kernel/mm/lru_gen/enabled",
                 "/sys/kernel/mm/ksm/run",
+                "/sys/kernel/mm/hugepages",
+                "/sys/fs/pstore",
+                "/proc/config.gz",
                 "/proc/sys/net/ipv4/tcp_plb_enabled",
                 "/sys/block/zram0/writeback_limit",
                 "/proc/sys/kernel/sched_util_clamp_min",
@@ -408,8 +454,8 @@ object HardwareDetector {
 
         val clusters = detectClusters(soc)
         val gpu = detectGpu()
-        val voltage = detectVoltage(existProbe)
-        val charger = detectCharger(chargerDir, existProbe)
+        val voltage = detectVoltage(existProbe, soc)
+        val charger = detectCharger(chargerDir, samsungChargerDir, existProbe)
         val blockDev = when {
             "/sys/block/sda/queue/scheduler" in existProbe || "/sys/block/sda/size" in existProbe -> "sda"
             "/sys/block/mmcblk0/queue/scheduler" in existProbe || "/sys/block/mmcblk0/size" in existProbe -> "mmcblk0"
@@ -447,6 +493,7 @@ object HardwareDetector {
             kernelRelease = unameR,
             utsVersion = uts?.version,
             utsMachine = uts?.machine,
+            soc = soc,
             hasWonderfulSysfs = voltage.backend == VoltageBackend.WONDERFUL_TENSOR,
             existProbe = existProbe,
             cpuFeatures = cpuFeatures,
@@ -553,10 +600,12 @@ object HardwareDetector {
               case "${'$'}n" in
                 *mali*|*gpu*|*kgsl*) continue ;;
                 *mif*|*int*|*disp*|*dsu*|*tpu*|*bci*|*llcc*|*ddr*|*bus*|*cam*|*ufshc*)
-                  af=''; ag=''
+                  af=''; ag=''; mn='min_freq'; mxw=0
                   IFS= read -r af < "${'$'}d/available_frequencies" 2>/dev/null
                   IFS= read -r ag < "${'$'}d/available_governors" 2>/dev/null
-                  [ -n "${'$'}af" ] && echo "DF=${'$'}n|${'$'}d|${'$'}af|${'$'}ag"
+                  [ -e "${'$'}d/scaling_devfreq_min" ] && mn='scaling_devfreq_min'
+                  case "$(ls -l "${'$'}d/max_freq" 2>/dev/null)" in -?w*) mxw=1 ;; esac
+                  [ -n "${'$'}af" ] && echo "DF=${'$'}n|${'$'}d|${'$'}af|${'$'}ag|${'$'}mn|${'$'}mxw"
                   DF_CNT=$((DF_CNT + 1))
                   [ "${'$'}DF_CNT" -ge 12 ] && break
                   ;;
@@ -633,8 +682,10 @@ object HardwareDetector {
                         val path = parts[1]
                         val freqs = parts[2].trim().split(Regex("\\s+")).mapNotNull { it.toLongOrNull() }.sorted().distinct()
                         val govs = parts[3].trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                        val minNode = parts.getOrNull(4)?.takeIf { it.isNotBlank() } ?: "min_freq"
+                        val maxWritable = parts.getOrNull(5) != "0"
                         if (freqs.size >= 2) {
-                            devfreqs += DevfreqBusSpec(name, prettifyDevfreqName(name), path, freqs, govs)
+                            devfreqs += DevfreqBusSpec(name, prettifyDevfreqName(name), path, freqs, govs, minNode, maxWritable)
                         }
                     }
                 }
@@ -803,6 +854,11 @@ object HardwareDetector {
                 "$d/mcu_shader_pwroff_timeout",
                 "$d/idle_hysteresis_time",
                 "$d/max_clock",
+                "$d/dvfs_min_lock",
+                "$d/dvfs_max_lock",
+                "$d/dvfs_governor",
+                "$d/highspeed_clock",
+                "$d/highspeed_load",
                 "$d/dvfs_table",
             )
         }
@@ -836,27 +892,47 @@ object HardwareDetector {
                     hasIdleHysteresis = "$dir/idle_hysteresis_time" in present,
                 )
             }
-            if ("$dir/max_clock" in present && "$dir/dvfs_table" in present) {
-                val files = RootShell.readFiles(listOf("$dir/dvfs_table"))
+            if (("$dir/dvfs_max_lock" in present || "$dir/max_clock" in present) && "$dir/dvfs_table" in present) {
+                val files = RootShell.readFiles(
+                    listOf("$dir/dvfs_table", "$dir/dvfs_governor"),
+                    multilinePaths = setOf("$dir/dvfs_governor"),
+                )
                 val freqs = files["$dir/dvfs_table"]
                     ?.split(Regex("\\s+"))
                     ?.mapNotNull { it.toLongOrNull() }
+                    ?.distinct()
                     ?.sorted()
                     ?: emptyList()
+                val rawGov = files["$dir/dvfs_governor"]
+                val usesIndex = rawGov?.contains("[Current Governor]") == true
+                val parsedGovs = rawGov
+                    ?.lineSequence()
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() && !it.startsWith("[") }
+                    ?.toList()
+                    .orEmpty()
+                val govs = parsedGovs.ifEmpty {
+                    listOf("Default", "Interactive", "Joint", "Static", "Booster", "Dynamic")
+                }
                 return GpuSpec(
                     backend = GpuBackend.EXYNOS_MALI,
                     basePath = dir,
                     availableFreqsKhz = freqs,
-                    availableGovernors = listOf("Default", "Interactive", "Static", "Booster"),
+                    availableGovernors = govs,
                     hasHeadroom = false,
                     hasPowerPolicy = "$dir/power_policy" in present,
+                    minClockNode = if ("$dir/dvfs_min_lock" in present) "dvfs_min_lock" else "min_clock",
+                    maxClockNode = if ("$dir/dvfs_max_lock" in present) "dvfs_max_lock" else "max_clock",
+                    hasHighspeedClock = "$dir/highspeed_clock" in present,
+                    hasHighspeedLoad = "$dir/highspeed_load" in present,
+                    governorUsesIndex = usesIndex,
                 )
             }
         }
         return GpuSpec(GpuBackend.NONE, "", emptyList(), emptyList(), hasHeadroom = false, hasPowerPolicy = false)
     }
 
-    private suspend fun detectVoltage(existProbe: Set<String>): VoltageSpec {
+    private suspend fun detectVoltage(existProbe: Set<String>, soc: SocFamily): VoltageSpec {
         // 1) Prefer stealth root-only prctl supercall (zero /sys/kernel/wonderful exposure).
         val supercallDomains = WonderfulCtl.listVoltageDomains().toSet()
         if (supercallDomains.isNotEmpty()) {
@@ -883,13 +959,15 @@ object HardwareDetector {
             )
         }
 
-        // 2) Legacy /sys/kernel/wonderful fallback for older Wonderful Kernel builds.
+        // 2) /sys/kernel/wonderful sysfs backend (Exynos 9810 & legacy Tensor Wonderful Kernels).
         val wonderfulDir = "/sys/kernel/wonderful/volt_margin"
         if (wonderfulDir in existProbe) {
             val present = RootShell.listDir(wonderfulDir).toSet()
             val fvDir = "/sys/kernel/wonderful/fv_tables"
             val hasFv = fvDir in existProbe
-            val domains = pixelDomainMeta.filter { it.first in present }.map { (id, label, group) ->
+            val meta = if (soc == SocFamily.EXYNOS_9810) exynosWonderfulDomainMeta else pixelDomainMeta
+            val knownIds = meta.mapTo(mutableSetOf()) { it.first }
+            val knownDomains = meta.filter { it.first in present }.map { (id, label, group) ->
                 VoltageDomainSpec(
                     id = id,
                     label = label,
@@ -898,10 +976,24 @@ object HardwareDetector {
                     fvTablePath = if (hasFv) "$fvDir/$id" else null,
                 )
             }
-            val currentMargins = WonderfulCtl.getAllVoltageMargins()
-            val probeDomain = domains.firstOrNull()?.id ?: "lit"
-            val probeCur = currentMargins[probeDomain] ?: 0
-            val writable = probeTensorVoltageWritable(probeDomain, probeCur)
+            val extraDomains = present.filter { it !in knownIds }.sorted().map { id ->
+                VoltageDomainSpec(
+                    id = id,
+                    label = id.uppercase(),
+                    group = "Other",
+                    marginPath = "$wonderfulDir/$id",
+                    fvTablePath = if (hasFv) "$fvDir/$id" else null,
+                )
+            }
+            val domains = knownDomains + extraDomains
+            val writable = if (soc == SocFamily.EXYNOS_9810 || !WonderfulCtl.ping()) {
+                RootShell.isRootAvailable
+            } else {
+                val currentMargins = WonderfulCtl.getAllVoltageMargins()
+                val probeDomain = domains.firstOrNull()?.id ?: "lit"
+                val probeCur = currentMargins[probeDomain] ?: 0
+                probeTensorVoltageWritable(probeDomain, probeCur)
+            }
             return VoltageSpec(
                 backend = VoltageBackend.WONDERFUL_TENSOR,
                 stepUv = 6250,
@@ -965,13 +1057,23 @@ object HardwareDetector {
         return before != null && after != null && before.second != after.second
     }
 
-    private fun detectCharger(dir: String, existProbe: Set<String>): ChargerSpec {
+    private fun detectCharger(googleDir: String, samsungDir: String, existProbe: Set<String>): ChargerSpec {
         val fallbackLimit = listOf(
             "/sys/class/power_supply/battery/constant_charge_current_max",
             "/sys/class/power_supply/main-charger/constant_charge_current_max",
         ).firstOrNull { it in existProbe }
 
-        if (dir !in existProbe) {
+        val dir = when {
+            googleDir in existProbe -> googleDir
+            "$samsungDir/bypass_charging" in existProbe ||
+                "$samsungDir/charge_current_limit_ma" in existProbe ||
+                "$samsungDir/charge_voltage_limit_mv" in existProbe ||
+                "$samsungDir/charge_stop_level" in existProbe ||
+                "$samsungDir/charge_start_level" in existProbe -> samsungDir
+            else -> null
+        }
+
+        if (dir == null) {
             return ChargerSpec(
                 chargerDir = null,
                 hasBypassCharging = false,
@@ -1029,6 +1131,7 @@ object HardwareDetector {
         kernelRelease: String,
         utsVersion: String?,
         utsMachine: String?,
+        soc: SocFamily,
         hasWonderfulSysfs: Boolean,
         existProbe: Set<String>,
         cpuFeatures: List<String>,
@@ -1053,7 +1156,7 @@ object HardwareDetector {
                 NM_V=$([ -x /data/adb/modules/nomount/bin/nm ] && /data/adb/modules/nomount/bin/nm version 2>/dev/null || true)
                 CFG=""
                 if [ -r /proc/config.gz ]; then
-                  CFG=$(gzip -dc /proc/config.gz 2>/dev/null | grep -E '^CONFIG_(KSU|KSU_SUSFS|NOMOUNT|INTEGRATE_MODULES|LTO_GCC|SCHED_CASS|BPF_JIT|KVM|VHOST_NET|VHOST_VSOCK|TRANSPARENT_HUGEPAGE)=' || true)
+                  CFG=$(gzip -dc /proc/config.gz 2>/dev/null | grep -E '^CONFIG_(KSU|KSU_SUSFS|NOMOUNT|INTEGRATE_MODULES|LTO_GCC|LTO_CLANG|LTO_CLANG_FULL|LTO_CLANG_THIN|THINLTO|RELR|PSTORE_RAM|HUGETLBFS|KSM|EXYNOS_KVM_EL2|SCHED_CASS|BPF_JIT|KVM|VHOST_NET|VHOST_VSOCK|TRANSPARENT_HUGEPAGE)=' || true)
                 fi
                 has_cfg() { case "${'$'}CFG" in *"${'$'}1=y"*) return 0 ;; *) return 1 ;; esac; }
                 CFG_KSU=0; has_cfg CONFIG_KSU && CFG_KSU=1
@@ -1061,6 +1164,14 @@ object HardwareDetector {
                 CFG_NM=0; has_cfg CONFIG_NOMOUNT && CFG_NM=1
                 CFG_INTMOD=0; has_cfg CONFIG_INTEGRATE_MODULES && CFG_INTMOD=1
                 CFG_LTO=0; has_cfg CONFIG_LTO_GCC && CFG_LTO=1
+                CFG_LTO_CLANG=0; has_cfg CONFIG_LTO_CLANG && CFG_LTO_CLANG=1
+                CFG_LTO_FULL=0; has_cfg CONFIG_LTO_CLANG_FULL && CFG_LTO_FULL=1
+                CFG_LTO_THIN=0; (has_cfg CONFIG_THINLTO || has_cfg CONFIG_LTO_CLANG_THIN) && CFG_LTO_THIN=1
+                CFG_RELR=0; has_cfg CONFIG_RELR && CFG_RELR=1
+                CFG_RAMOOPS=0; has_cfg CONFIG_PSTORE_RAM && CFG_RAMOOPS=1
+                CFG_HUGETLB=0; has_cfg CONFIG_HUGETLBFS && CFG_HUGETLB=1
+                CFG_KSM=0; has_cfg CONFIG_KSM && CFG_KSM=1
+                CFG_EXYNOS_KVM=0; has_cfg CONFIG_EXYNOS_KVM_EL2 && CFG_EXYNOS_KVM=1
                 CFG_CASS=0; has_cfg CONFIG_SCHED_CASS && CFG_CASS=1
                 CFG_BPF_JIT=0; has_cfg CONFIG_BPF_JIT && CFG_BPF_JIT=1
                 CFG_VHOST_NET=0; has_cfg CONFIG_VHOST_NET && CFG_VHOST_NET=1
@@ -1081,6 +1192,14 @@ object HardwareDetector {
                 echo "CFG_NM=${'$'}CFG_NM"
                 echo "CFG_INTMOD=${'$'}CFG_INTMOD"
                 echo "CFG_LTO=${'$'}CFG_LTO"
+                echo "CFG_LTO_CLANG=${'$'}CFG_LTO_CLANG"
+                echo "CFG_LTO_FULL=${'$'}CFG_LTO_FULL"
+                echo "CFG_LTO_THIN=${'$'}CFG_LTO_THIN"
+                echo "CFG_RELR=${'$'}CFG_RELR"
+                echo "CFG_RAMOOPS=${'$'}CFG_RAMOOPS"
+                echo "CFG_HUGETLB=${'$'}CFG_HUGETLB"
+                echo "CFG_KSM=${'$'}CFG_KSM"
+                echo "CFG_EXYNOS_KVM=${'$'}CFG_EXYNOS_KVM"
                 echo "CFG_CASS=${'$'}CFG_CASS"
                 echo "CFG_BPF_JIT=${'$'}CFG_BPF_JIT"
                 echo "CFG_VHOST_NET=${'$'}CFG_VHOST_NET"
@@ -1129,17 +1248,48 @@ object HardwareDetector {
         val builder = Regex("""^Linux version \S+ \(([^)\s]+@[^)\s]+)\)""").find(procVersion)
             ?.groupValues?.get(1)
         val compiler = parseCompiler(procVersion)
-        val buildDate = utsVersion?.replace(Regex("^#\\d+\\s+(SMP\\s+)?(PREEMPT\\s+)?"), "")?.trim()
+        val buildDate = utsVersion?.replace(Regex("^#\\d+\\s+(SMP\\s+)?(PREEMPT(?:_RT)?\\s+)?"), "")?.trim()
             ?.takeIf { it.isNotBlank() }
+        val buildNum = Regex("""(#\d+)""").find(utsVersion ?: procVersion)?.groupValues?.get(1)
+        val preempt = Regex("""\b(SMP\s+PREEMPT(?:_RT)?|PREEMPT(?:_RT)?|SMP)\b""").find(utsVersion ?: procVersion)
+            ?.groupValues?.get(1)?.replace(Regex("\\s+"), " ")
+        val releaseMatch = Regex("""wonderful-([0-9][A-Za-z0-9.]*)(?:-(.+))?$""", RegexOption.IGNORE_CASE)
+            .find(kernelRelease)
+        val inferredVersion = releaseMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+        val inferredVariant = releaseMatch?.groupValues?.getOrNull(2)?.takeIf { it.isNotBlank() }
 
         val hasKvmDev = "/dev/kvm" in existProbe
+        val hasExynosKvmEl2 = kv["CFG_EXYNOS_KVM"] == "1" || (soc == SocFamily.EXYNOS_9810 && hasKvmDev)
         val kvmMode = when {
             cmdline?.contains("kvm-arm.mode=protected") == true -> "Protected KVM (pKVM)"
             cmdline?.contains("kvm-arm.mode=nvhe") == true -> "nVHE Hypervisor"
             cmdline?.contains("kvm-arm.mode=none") == true -> "Disabled (cmdline)"
+            hasExynosKvmEl2 -> "Exynos EL2 nVHE (/dev/kvm)"
             hasKvmDev -> "KVM Enabled (/dev/kvm)"
             else -> "Unavailable"
         }
+
+        val ltoFromInfo = wonderfulBuild?.extra?.get("lto")?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
+            when (raw.lowercase()) {
+                "full" -> "Clang Full LTO"
+                "thin", "default" -> "Clang ThinLTO"
+                "gcc" -> "GCC LTO"
+                "none" -> "Disabled"
+                else -> raw
+            }
+        }
+        val ltoMode = ltoFromInfo ?: when {
+            kv["CFG_LTO_FULL"] == "1" || (kv["CFG_LTO_CLANG"] == "1" && kv["CFG_LTO_THIN"] != "1") -> "Clang Full LTO"
+            kv["CFG_LTO_THIN"] == "1" -> "Clang ThinLTO"
+            kv["CFG_LTO"] == "1" -> "GCC LTO"
+            else -> null
+        }
+        val hasRelr = kv["CFG_RELR"] == "1" ||
+            (wonderfulBuild?.extra?.get("tuning")?.contains("relr", ignoreCase = true) == true)
+        val hasRamoops = kv["CFG_RAMOOPS"] == "1" || "/sys/fs/pstore" in existProbe ||
+            (wonderfulBuild?.extra?.get("tuning")?.contains("carveout", ignoreCase = true) == true)
+        val hasHugetlb = kv["CFG_HUGETLB"] == "1" || "/sys/kernel/mm/hugepages" in existProbe
+        val hasKsm = kv["CFG_KSM"] == "1" || "/sys/kernel/mm/ksm/run" in existProbe
 
         val lowerFeats = cpuFeatures.map { it.lowercase() }.toSet()
         val virtInfo = VirtualizationInfo(
@@ -1163,11 +1313,22 @@ object HardwareDetector {
             isWonderfulKernel = isWonderful,
             hasIntegratedModules = kv["CFG_INTMOD"] == "1" || isWonderful,
             hasGccLto = kv["CFG_LTO"] == "1" || (compiler?.contains("gcc", ignoreCase = true) == true && isWonderful),
-            hasCassScheduler = kv["CFG_CASS"] == "1" || isWonderful,
+            hasCassScheduler = kv["CFG_CASS"] == "1" || (soc != SocFamily.EXYNOS_9810 && isWonderful),
             hasTcpPlb = "/proc/sys/net/ipv4/tcp_plb_enabled" in existProbe,
             cmdline = cmdline,
             builder = builder,
             wonderfulBuild = wonderfulBuild,
+            buildNumber = buildNum,
+            preemptModel = preempt,
+            ltoMode = ltoMode,
+            hasRelr = hasRelr,
+            hasRamoops = hasRamoops,
+            hasHugetlb = hasHugetlb,
+            hasKsm = hasKsm,
+            hasExynosKvmEl2 = hasExynosKvmEl2,
+            inferredVersion = inferredVersion,
+            inferredVariant = inferredVariant,
+            configAvailable = "/proc/config.gz" in existProbe,
         )
 
         return FeatureFlags(
@@ -1442,6 +1603,10 @@ object HardwareDetector {
 
         val paths = listOf(
             "/sys/class/power_supply/battery/cycle_count",
+            "/sys/class/power_supply/battery/battery_cycle",
+            "/sys/class/power_supply/battery/fg_cycle",
+            "/sys/class/power_supply/battery/fg_asoc",
+            "/sys/class/power_supply/battery/fg_fullcapnom",
             "/sys/class/power_supply/battery/charge_full_design",
             "/sys/class/power_supply/battery/charge_full",
             "/sys/class/power_supply/battery/health",
@@ -1457,21 +1622,37 @@ object HardwareDetector {
         val map = RootShell.readFiles(paths)
 
         if (cycleCount == null) {
-            cycleCount = map["/sys/class/power_supply/battery/cycle_count"]?.toIntOrNull()
-                ?: map["/sys/class/power_supply/maxfg/cycle_count"]?.toIntOrNull()
+            cycleCount = map["/sys/class/power_supply/battery/cycle_count"]?.toIntOrNull()?.takeIf { it >= 0 }
+                ?: map["/sys/class/power_supply/maxfg/cycle_count"]?.toIntOrNull()?.takeIf { it >= 0 }
+                ?: map["/sys/class/power_supply/battery/battery_cycle"]?.toIntOrNull()?.takeIf { it >= 0 }
+                ?: map["/sys/class/power_supply/battery/fg_cycle"]?.toIntOrNull()?.takeIf { it >= 0 }
         }
 
         val rawDesign = map["/sys/class/power_supply/battery/charge_full_design"]?.toLongOrNull()
             ?: map["/sys/class/power_supply/maxfg/charge_full_design"]?.toLongOrNull()
         val rawFull = map["/sys/class/power_supply/battery/charge_full"]?.toLongOrNull()
             ?: map["/sys/class/power_supply/maxfg/charge_full"]?.toLongOrNull()
+        val fgFullCapNom = map["/sys/class/power_supply/battery/fg_fullcapnom"]?.toLongOrNull()?.takeIf { it > 0L }
+        val fgAsoc = map["/sys/class/power_supply/battery/fg_asoc"]?.toIntOrNull()?.takeIf { it in 1..110 }
 
-        val designMah = rawDesign?.let { if (it > 100_000L) (it / 1000L).toInt() else it.toInt() }
-        val fullMah = rawFull?.let { if (it > 100_000L) (it / 1000L).toInt() else it.toInt() }
-        val healthPct = if (designMah != null && fullMah != null && designMah > 0) {
-            ((fullMah * 100f) / designMah).toInt().coerceIn(1, 110)
-        } else {
-            null
+        // Samsung sec_battery exposes design capacity in charge_full (µAh) and
+        // actual aged capacity in fg_fullcapnom (mAh), with fg_asoc reporting SOH %.
+        val designMah = when {
+            rawDesign != null -> if (rawDesign > 100_000L) (rawDesign / 1000L).toInt() else rawDesign.toInt()
+            fgFullCapNom != null && rawFull != null -> if (rawFull > 100_000L) (rawFull / 1000L).toInt() else rawFull.toInt()
+            else -> null
+        }
+        val fullMah = when {
+            rawDesign == null && fgFullCapNom != null ->
+                if (fgFullCapNom > 100_000L) (fgFullCapNom / 1000L).toInt() else fgFullCapNom.toInt()
+            rawFull != null -> if (rawFull > 100_000L) (rawFull / 1000L).toInt() else rawFull.toInt()
+            else -> null
+        }
+        val healthPct = when {
+            rawDesign == null && fgAsoc != null -> fgAsoc
+            designMah != null && fullMah != null && designMah > 0 ->
+                ((fullMah * 100f) / designMah).toInt().coerceIn(1, 110)
+            else -> fgAsoc
         }
 
         val mfgDate = formatEpochOrDate(
@@ -1526,6 +1707,8 @@ object HardwareDetector {
             "/sys/block/$dev/device/vendor",
             "/sys/block/$dev/device/model",
             "/sys/block/$dev/device/rev",
+            "/sys/class/scsi_host/host0/lt",
+            "/sys/class/scsi_host/host0/eol",
         )
         if (ufsDir != null) {
             paths += listOf(
@@ -1556,11 +1739,15 @@ object HardwareDetector {
             revision = map["/sys/block/$dev/device/rev"]?.trim()?.takeIf { it.isNotBlank() },
             lifeTimeA = decodeUfsLifeTime(
                 ufsDir?.let { map["$it/health_descriptor/life_time_estimation_a"] ?: map["$it/device_descriptor/life_time_estimation_a"] }
+                    ?: map["/sys/class/scsi_host/host0/lt"]
             ),
             lifeTimeB = decodeUfsLifeTime(
                 ufsDir?.let { map["$it/health_descriptor/life_time_estimation_b"] ?: map["$it/device_descriptor/life_time_estimation_b"] }
             ),
-            preEolInfo = decodeUfsPreEol(ufsDir?.let { map["$it/health_descriptor/eol_info"] }),
+            preEolInfo = decodeUfsPreEol(
+                ufsDir?.let { map["$it/health_descriptor/eol_info"] }
+                    ?: map["/sys/class/scsi_host/host0/eol"]
+            ),
             specVersion = decodeUfsSpec(ufsDir?.let { map["$it/device_descriptor/specification_version"] }),
             gearInfo = gearInfo,
             storageTotalGb = storageTotalGb,

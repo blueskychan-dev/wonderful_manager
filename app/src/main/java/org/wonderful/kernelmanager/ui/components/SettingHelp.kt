@@ -15,7 +15,7 @@ object SettingTips {
 
     val thermalControl = SettingTip(
         title = "Thermal Throttling Control",
-        description = "Controls Pixel's userspace thermal daemon (vendor.thermal-hal) and soft passive trip points. Relaxed pauses aggressive skin-temperature clock throttling while keeping 95/100°C die trips and charging thermal limits active. Bypass Soft Throttling clears CPU, GPU, and charger soft limits and raises passive die trips +5°C (100/105°C).",
+        description = "Controls thermal throttling without ever leaving Pixel's thermal HAL offline (keeping Camera, Face Unlock, and Power HAL healthy). On Pixel, Relaxed enables Google's built-in game skin profile (disables 37–43°C CPU skin throttling while keeping 45°C SoC/GPU and charger limits), and Bypass Soft sets vendor.disable.thermalhal.control=1 to zero soft cooling caps. On Exynos, adjusts TMU/IPA passive control trips and sustainable power.",
         caution = "Bypass Soft Throttling is intended for short benchmarks or use with an active phone cooler — the device will get hot under sustained load. Hardware 115°C emergency trips are never disabled, and thermal mode always resets to Stock automatically on reboot.",
     )
 
@@ -198,6 +198,12 @@ object SettingTips {
         title = "VM & emulation mode",
         description = "Optimizes Android & kernel runtime for tiann/iDroid and AVF/KVM/QEMU VMs: disables the phantom process killer (essential for 150+ iDroid child processes), raises vm.max_map_count to 524,288, enables THP madvise (2 MB hugepages for crosvm/QEMU), tunes persistent Mali-G715 DVFS (8 ms poll, 4 ms shader wake, 467 MHz floor — cuts worst-case iDroid frame spikes ~42-55%), sets 500 us schedutil ramp, and sets kvm.halt_poll_ns to 500 us.",
         caution = "Disabling power-efficient workqueues and keeping a 467 MHz GPU floor uses more idle power when not actively running iDroid or VMs. Toggle it off for daily standby battery life.",
+    )
+
+    val vmEmulationBoost = SettingTip(
+        title = "VM & emulation mode (KVM)",
+        description = "Optimizes Android & kernel runtime for KVM/QEMU virtual machines, chroots, and containers: disables Android's phantom process killer, raises vm.max_map_count to 524,288, enables THP madvise (2 MB hugepages for guest RAM), sets 500 us schedutil up-ramp, raises the Mali GPU floor, and sets kvm.halt_poll_ns to 500 us for low vCPU wakeup latency.",
+        caution = "Disabling power-efficient workqueues and raising the GPU floor uses slightly more idle power when not running VMs or heavy emulation. Toggle it off for standby battery life.",
     )
 
     val displayPanel = SettingTip(

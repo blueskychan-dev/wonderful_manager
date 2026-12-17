@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.wonderful.kernelmanager.data.FvTableInfo
+import org.wonderful.kernelmanager.hardware.SocFamily
 import org.wonderful.kernelmanager.hardware.VoltageBackend
 import org.wonderful.kernelmanager.hardware.VoltageDomainSpec
 import org.wonderful.kernelmanager.hardware.VoltageSpec
@@ -183,10 +184,10 @@ fun VoltageScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (voltSpec.backend == VoltageBackend.WONDERFUL_TENSOR) {
-                            "Tensor ACPM Voltage Margins"
-                        } else {
+                        text = if (hw.socFamily == SocFamily.EXYNOS_9810 || voltSpec.backend == VoltageBackend.EXYNOS_PERCENT) {
                             "Exynos ACPM Voltage Margins"
+                        } else {
+                            "Tensor ACPM Voltage Margins"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f),

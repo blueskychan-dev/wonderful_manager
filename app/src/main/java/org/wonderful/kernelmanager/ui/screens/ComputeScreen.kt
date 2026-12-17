@@ -109,7 +109,7 @@ fun ComputeScreen(
                 val activePreset = TuningProfile.entries.find { it.title == state.bootSettings.activeProfile }
                 if (activePreset != null) {
                     Text(
-                        text = activePreset.subtitle,
+                        text = activePreset.subtitleFor(hw.socFamily),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -154,7 +154,7 @@ fun ComputeScreen(
                         }
                     }
                     Text(
-                        text = state.thermalMode.subtitle + " · Resets to Stock on reboot.",
+                        text = state.thermalMode.subtitleFor(hw.socFamily) + " · Resets to Stock on reboot.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -435,8 +435,8 @@ fun ComputeScreen(
             item {
                 val gpu = snap?.gpu
                 val freqOptions = hw.gpu.availableFreqsKhz.map { it.toString() to formatKhz(it) }
-                val minNode = if (hw.gpu.backend == GpuBackend.PIXEL_MALI) "scaling_min_freq" else "min_clock"
-                val maxNode = if (hw.gpu.backend == GpuBackend.PIXEL_MALI) "scaling_max_freq" else "max_clock"
+                val minNode = if (hw.gpu.backend == GpuBackend.PIXEL_MALI) "scaling_min_freq" else hw.gpu.minClockNode
+                val maxNode = if (hw.gpu.backend == GpuBackend.PIXEL_MALI) "scaling_max_freq" else hw.gpu.maxClockNode
                 val govNode = if (hw.gpu.backend == GpuBackend.PIXEL_MALI) "governor" else "dvfs_governor"
 
                 TonalCard {
@@ -480,8 +480,48 @@ fun ComputeScreen(
                             selected = gpu?.governor,
                             options = hw.gpu.availableGovernors,
                             enabled = state.hasRoot,
+                            onSelected = { selectedGov ->
+                                val writeVal = if (hw.gpu.governorUsesIndex) {
+                                    val idx = hw.gpu.availableGovernors.indexOf(selectedGov)
+                                    if (idx >= 0) idx.toString() else selectedGov
+                                } else {
+                                    selectedGov
+                                }
+                                onApplySysfs("${hw.gpu.basePath}/$govNode", writeVal, "GPU governor")
+                            },
+                        )
+                    }
+
+                    if (hw.gpu.hasHighspeedClock && gpu?.highspeedClockKhz != null && freqOptions.isNotEmpty()) {
+                        DropdownSelectorRow(
+                            label = "Highspeed boost clock",
+                            selectedText = formatKhz(gpu.highspeedClockKhz),
+                            options = freqOptions,
+                            enabled = state.hasRoot,
                             onSelected = {
-                                onApplySysfs("${hw.gpu.basePath}/$govNode", it, "GPU governor")
+                                onApplySysfs("${hw.gpu.basePath}/highspeed_clock", it, "GPU highspeed clock")
+                            },
+                        )
+                    }
+
+                    if (hw.gpu.hasHighspeedLoad && gpu?.highspeedLoad != null) {
+                        var hsLoad by remember(gpu.highspeedLoad) {
+                            mutableFloatStateOf(gpu.highspeedLoad.toFloat().coerceIn(50f, 100f))
+                        }
+                        SliderSettingRow(
+                            title = "Highspeed boost load",
+                            valueLabel = "${hsLoad.roundToInt()}%",
+                            value = hsLoad,
+                            valueRange = 50f..100f,
+                            steps = 9,
+                            enabled = state.hasRoot,
+                            onValueChange = { hsLoad = (it / 5f).roundToInt() * 5f },
+                            onValueChangeFinished = {
+                                onApplySysfs(
+                                    "${hw.gpu.basePath}/highspeed_load",
+                                    hsLoad.roundToInt().toString(),
+                                    "GPU highspeed load",
+                                )
                             },
                         )
                     }
@@ -594,15 +634,25 @@ fun ComputeScreen(
                             selectedText = formatDevfreqHz(live?.minFreqHz ?: 0L),
                             options = freqOpts,
                             enabled = state.hasRoot,
-                            onSelected = { onApplySysfs("${bus.basePath}/min_freq", it, "${bus.label} min freq") },
+                            onSelected = { onApplySysfs("${bus.basePath}/${bus.minFreqNode}", it, "${bus.label} min freq") },
                         )
-                        DropdownSelectorRow(
-                            label = "Max frequency",
-                            selectedText = formatDevfreqHz(live?.maxFreqHz ?: 0L),
-                            options = freqOpts,
-                            enabled = state.hasRoot,
-                            onSelected = { onApplySysfs("${bus.basePath}/max_freq", it, "${bus.label} max freq") },
-                        )
+                        if (bus.maxFreqWritable) {
+                            DropdownSelectorRow(
+                                label = "Max frequency",
+                                selectedText = formatDevfreqHz(live?.maxFreqHz ?: 0L),
+                                options = freqOpts,
+                                enabled = state.hasRoot,
+                                onSelected = { onApplySysfs("${bus.basePath}/max_freq", it, "${bus.label} max freq") },
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("Max frequency", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(formatDevfreqHz(live?.maxFreqHz ?: 0L), style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                         if (bus.availableGovernors.isNotEmpty()) {
                             HorizontalDivider()
                             ChipSelector(

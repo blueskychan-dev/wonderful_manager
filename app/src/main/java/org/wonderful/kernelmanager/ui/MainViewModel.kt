@@ -34,6 +34,10 @@ import org.wonderful.kernelmanager.hardware.DeviceIdentifiers
 import org.wonderful.kernelmanager.hardware.HardwareDetector
 import org.wonderful.kernelmanager.hardware.HardwareProfile
 import org.wonderful.kernelmanager.root.RootShell
+import org.wonderful.kernelmanager.ui.theme.ThemeColorSource
+import org.wonderful.kernelmanager.ui.theme.ThemeConfig
+import org.wonderful.kernelmanager.ui.theme.ThemeMode
+import org.wonderful.kernelmanager.ui.theme.ThemePresets
 import java.util.concurrent.atomic.AtomicLong
 
 data class BootSettingsState(
@@ -75,6 +79,7 @@ data class MainUiState(
     val snapshot: LiveSnapshot? = null,
     val graphHistory: GraphHistory = GraphHistory(),
     val showOverviewGraphs: Boolean = true,
+    val themeConfig: ThemeConfig = ThemeConfig(),
     val idroidModeEnabled: Boolean = false,
     val thermalMode: ThermalMode = ThermalMode.STOCK,
     val bootSettings: BootSettingsState = BootSettingsState(),
@@ -105,6 +110,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(
         MainUiState(
             showOverviewGraphs = store.showOverviewGraphs,
+            themeConfig = ThemeConfig(
+                mode = ThemeMode.fromKey(store.themeMode),
+                colorSource = ThemeColorSource.fromKey(store.themeColorSource),
+                seedColorArgb = store.themeSeedColor,
+            ),
             idroidModeEnabled = store.idroidModeEnabled,
         )
     )
@@ -307,6 +317,42 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setShowOverviewGraphs(show: Boolean) {
         store.showOverviewGraphs = show
         _state.update { it.copy(showOverviewGraphs = show) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        store.themeMode = mode.key
+        _state.update { it.copy(themeConfig = it.themeConfig.copy(mode = mode)) }
+    }
+
+    fun setThemeColorSource(source: ThemeColorSource) {
+        store.themeColorSource = source.key
+        _state.update { it.copy(themeConfig = it.themeConfig.copy(colorSource = source)) }
+    }
+
+    fun setThemeSeedColor(argb: Int, source: ThemeColorSource) {
+        val opaque = argb or 0xFF000000.toInt()
+        store.themeSeedColor = opaque
+        store.themeColorSource = source.key
+        _state.update {
+            it.copy(
+                themeConfig = it.themeConfig.copy(
+                    colorSource = source,
+                    seedColorArgb = opaque,
+                ),
+            )
+        }
+    }
+
+    fun resetTheme() {
+        val def = ThemeConfig(
+            mode = ThemeMode.SYSTEM,
+            colorSource = ThemeColorSource.DYNAMIC,
+            seedColorArgb = ThemePresets.DEFAULT_SEED_ARGB,
+        )
+        store.themeMode = def.mode.key
+        store.themeColorSource = def.colorSource.key
+        store.themeSeedColor = def.seedColorArgb
+        _state.update { it.copy(themeConfig = def) }
     }
 
     fun applySysfs(path: String, value: String, label: String? = null, persist: Boolean = true) {

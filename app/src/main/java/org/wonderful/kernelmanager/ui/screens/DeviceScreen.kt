@@ -79,6 +79,7 @@ import org.wonderful.kernelmanager.ui.components.InfoKeyValueRow
 import org.wonderful.kernelmanager.ui.components.SectionHeader
 import org.wonderful.kernelmanager.ui.components.StatusPill
 import org.wonderful.kernelmanager.ui.components.TonalCard
+import org.wonderful.kernelmanager.ui.components.VendorLogo
 import org.wonderful.kernelmanager.ui.components.formatKhz
 import org.wonderful.kernelmanager.ui.components.formatUptime
 import org.wonderful.kernelmanager.ui.components.rootLabel
@@ -444,7 +445,11 @@ private fun DeviceHeaderCard(dev: DeviceInfo, onCopyReport: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            VendorLogo(dev.manufacturer, dev.brand)
+            VendorLogo(
+                manufacturer = dev.manufacturer,
+                brand = dev.brand,
+                model = dev.model,
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = dev.manufacturer.replaceFirstChar { it.uppercase() },
@@ -502,36 +507,13 @@ private fun DeviceHeaderCard(dev: DeviceInfo, onCopyReport: () -> Unit) {
     }
 }
 
-@Composable
-private fun VendorLogo(manufacturer: String, brand: String) {
-    val isGoogle = manufacturer.equals("google", ignoreCase = true) || brand.equals("google", ignoreCase = true)
-    Surface(
-        shape = CircleShape,
-        color = if (isGoogle) Color.White else MaterialTheme.colorScheme.primaryContainer,
-        modifier = Modifier.size(56.dp),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            if (isGoogle) {
-                Image(
-                    painter = painterResource(R.drawable.ic_brand_google),
-                    contentDescription = "Google",
-                    modifier = Modifier.size(28.dp),
-                )
-            } else {
-                Text(
-                    text = manufacturer.take(1).uppercase(),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-        }
-    }
-}
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun KernelBuildCard(features: FeatureFlags) {
     val build = features.build
     val info = build.wonderfulBuild
+    var showRawVersion by remember { mutableStateOf(false) }
+
     TonalCard {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -551,24 +533,57 @@ private fun KernelBuildCard(features: FeatureFlags) {
             )
             info?.let { ChannelBadge(it.channel) }
         }
-        info?.version?.let { InfoKeyValueRow("Version", it, monospace = true) }
+        (info?.version ?: build.inferredVersion)?.let { v ->
+            val fmt = if (v.firstOrNull()?.isDigit() == true) "v$v" else v
+            InfoKeyValueRow("Version", fmt, monospace = true)
+        }
         InfoKeyValueRow("Release", build.release, monospace = true)
+        listOfNotNull(build.buildNumber, build.preemptModel).joinToString(" · ")
+            .takeIf { it.isNotBlank() }
+            ?.let { InfoKeyValueRow("Build / preempt", it, monospace = true) }
         (info?.developer ?: build.builder)?.let { InfoKeyValueRow("Built by", it) }
         (info?.buildDate ?: build.buildDate)?.let { InfoKeyValueRow("Build date", it) }
         info?.commit?.let { InfoKeyValueRow("Commit", it, monospace = true) }
-        info?.variant?.let { InfoKeyValueRow("Variant", it, monospace = true) }
+        (info?.variant ?: build.inferredVariant)?.let { InfoKeyValueRow("Variant", it, monospace = true) }
         info?.device?.let { InfoKeyValueRow("Target", it, monospace = true) }
         build.compiler?.let { InfoKeyValueRow("Toolchain", it) }
-        info?.extra?.forEach { (k, v) -> InfoKeyValueRow(k.replace('_', ' ').replaceFirstChar { it.uppercase() }, v) }
+        build.ltoMode?.let { InfoKeyValueRow("Optimization (LTO)", it, monospace = true) }
+        info?.extra?.filterKeys { it != "lto" }?.forEach { (k, v) ->
+            InfoKeyValueRow(k.replace('_', ' ').replaceFirstChar { it.uppercase() }, v)
+        }
+
+        val buildPills = buildList {
+            build.ltoMode?.let { if (!it.equals("Disabled", ignoreCase = true)) add(it) }
+            if (build.hasRelr) add("RELR")
+            if (build.hasExynosKvmEl2) add("EL2 KVM")
+            if (build.hasRamoops) add("pstore / ramoops")
+            if (features.virtualization.hasThp) add("THP")
+            if (build.hasHugetlb) add("HugeTLB")
+            if (build.hasKsm) add("KSM")
+            if (features.hasBbr) add("BBR")
+            if (features.hasMglru) add("MGLRU")
+            if (build.hasCassScheduler) add("CASS")
+        }
+        if (buildPills.isNotEmpty()) {
+            HorizontalDivider()
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (pill in buildPills) {
+                    StatusPill(label = pill, active = true)
+                }
+            }
+        }
+
         info?.notes?.let {
             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (build.isWonderfulKernel && info == null) {
-            Text(
-                text = "This build doesn't publish version or channel info yet.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        TextButton(onClick = { showRawVersion = !showRawVersion }) {
+            Text(if (showRawVersion) "Hide /proc/version" else "Show full /proc/version")
+        }
+        if (showRawVersion) {
+            CodeBlock(build.fullVersionString)
         }
     }
 }
@@ -749,6 +764,9 @@ private fun buildSpecReport(hw: HardwareProfile, state: MainUiState): String = b
         )
     } ?: b.builder?.let { appendLine("Built by: $it") }
     b.compiler?.let { appendLine("Compiler: $it") }
+    listOfNotNull(b.buildNumber, b.preemptModel, b.ltoMode, if (b.hasRelr) "RELR" else null)
+        .takeIf { it.isNotEmpty() }
+        ?.let { appendLine("Build flags: ${it.joinToString(" · ")}") }
     appendLine("Root: ${rootLabel(f)}" + (f.rootUapi?.let { " (UAPI $it)" } ?: ""))
     appendLine("Modules: SUSFS=${f.hasSusfs} NoMount=${f.hasNoMount} Droidspaces=${f.droidspacesReady}")
     appendLine("Page size: ${dev.pageSizeKb} KB | RAM: ${dev.ramTotalMb} MB | Storage: ${String.format("%.1f/%.1f GB", dev.storageUsedGb, dev.storageTotalGb)}")
