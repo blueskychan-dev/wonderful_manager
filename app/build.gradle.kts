@@ -12,8 +12,8 @@ android {
         applicationId = "org.wonderful.kernelmanager"
         minSdk = 29
         targetSdk = 34
-        versionCode = 20200
-        versionName = "2.2.0"
+        versionCode = 20201
+        versionName = "2.2.1"
     }
 
     buildTypes {

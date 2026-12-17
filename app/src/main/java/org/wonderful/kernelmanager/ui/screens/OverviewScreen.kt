@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -398,6 +399,22 @@ fun OverviewScreen(
                         icon = Icons.Rounded.GraphicEq,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    val ramTotalMb = snap.ramTotalMb.takeIf { it > 0L } ?: dev.ramTotalMb.coerceAtLeast(1L)
+                    val ramPctNow = ((snap.ramUsedMb.toFloat() / ramTotalMb.toFloat()) * 100f).coerceIn(0f, 100f)
+                    UsageSparklineCard(
+                        title = "RAM Usage",
+                        valueLabel = String.format(
+                            "%.1f / %.1f GB (%.0f%%)",
+                            snap.ramUsedMb / 1024f,
+                            ramTotalMb / 1024f,
+                            ramPctNow,
+                        ),
+                        samples = hist.ramPct,
+                        maxValue = 100f,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                        icon = Icons.Rounded.DeveloperBoard,
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                     val ioMax = (hist.ioMbSec.maxOrNull() ?: 10f).coerceAtLeast(10f)
                     UsageSparklineCard(
                         title = "Storage I/O (${hw.blockDevice ?: "disk"})",
@@ -498,11 +515,16 @@ fun OverviewScreen(
                         monospace = true,
                     )
                     val ramTotal = snap.ramTotalMb.takeIf { it > 0L } ?: dev.ramTotalMb
+                    val ramPct = if (ramTotal > 0L) ((snap.ramUsedMb * 100f) / ramTotal).coerceIn(0f, 100f) else 0f
                     InfoKeyValueRow(
                         label = "Memory",
-                        value = "${snap.ramUsedMb} / $ramTotal MB",
+                        value = String.format("%d / %d MB (%.0f%%)", snap.ramUsedMb, ramTotal, ramPct),
                         icon = Icons.Rounded.Memory,
                         monospace = true,
+                    )
+                    LinearProgressIndicator(
+                        progress = { (ramPct / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     InfoKeyValueRow(
                         label = "ZRAM",

@@ -41,6 +41,7 @@ data class BootSettingsState(
 data class GraphHistory(
     val cpuPct: List<Float> = emptyList(),
     val gpuPct: List<Float> = emptyList(),
+    val ramPct: List<Float> = emptyList(),
     val ioMbSec: List<Float> = emptyList(),
 )
 
@@ -561,9 +562,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun appendHistory(prev: GraphHistory, snap: LiveSnapshot): GraphHistory {
         val maxSamples = 40
+        val ramPct = if (snap.ramTotalMb > 0L) {
+            ((snap.ramUsedMb.toFloat() / snap.ramTotalMb.toFloat()) * 100f).coerceIn(0f, 100f)
+        } else {
+            0f
+        }
         return GraphHistory(
             cpuPct = (prev.cpuPct + snap.cpuUsagePct).takeLast(maxSamples),
             gpuPct = (prev.gpuPct + snap.gpuUsagePct).takeLast(maxSamples),
+            ramPct = (prev.ramPct + ramPct).takeLast(maxSamples),
             ioMbSec = (prev.ioMbSec + snap.ioThroughputMbSec).takeLast(maxSamples),
         )
     }

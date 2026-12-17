@@ -138,7 +138,7 @@ object SettingTips {
 
     val liveGraphs = SettingTip(
         title = "Live Usage Graphs",
-        description = "Real-time rolling sparkline charts sampled every 1.5 seconds showing overall CPU utilization %, GPU utilization %, and block storage I/O throughput (MB/s).",
+        description = "Real-time rolling sparkline charts sampled every 1.5 seconds showing overall CPU utilization %, GPU utilization %, RAM usage %, and block storage I/O throughput (MB/s).",
     )
 
     val zramSize = SettingTip(
