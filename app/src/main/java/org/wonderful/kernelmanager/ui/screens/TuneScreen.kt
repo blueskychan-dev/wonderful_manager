@@ -21,6 +21,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import org.wonderful.kernelmanager.data.ThermalMode
+import org.wonderful.kernelmanager.data.TuningProfile
 import org.wonderful.kernelmanager.ui.MainUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -28,6 +30,8 @@ import org.wonderful.kernelmanager.ui.MainUiState
 fun TuneScreen(
     state: MainUiState,
     onApplySysfs: (path: String, value: String, label: String?) -> Unit,
+    onApplyProfile: (TuningProfile) -> Unit,
+    onSetThermalMode: (ThermalMode) -> Unit,
     onApplyAndroidSetting: (namespace: String, key: String, value: String?, label: String) -> Unit,
     onApplyMargin: (domainId: String, path: String, uv: Int) -> Unit,
     onApplyVoltagePreset: (targetUv: Int, label: String) -> Unit,
@@ -70,6 +74,8 @@ fun TuneScreen(
             0 -> ComputeScreen(
                 state = state,
                 onApplySysfs = onApplySysfs,
+                onApplyProfile = onApplyProfile,
+                onSetThermalMode = onSetThermalMode,
             )
             1 -> DisplayScreen(
                 state = state,

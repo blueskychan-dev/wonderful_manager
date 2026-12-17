@@ -9,8 +9,14 @@ data class SettingTip(
 object SettingTips {
     val profiles = SettingTip(
         title = "Tuning Profiles",
-        description = "Applies a coordinated preset across CPU frequency limits, governors, GPU floor/ceiling, power-efficient workqueues, MGLRU, and BBRv3 networking. Profiles do not touch your voltage margins.",
-        caution = "Gaming and Performance profiles raise clock floors and disable power-saving workqueues, which increases heat and battery drain during light usage.",
+        description = "Applies a coordinated preset across CPU frequency floors/ceilings, schedutil ramp rates, Mali GPU DVFS, MIF/DSU bus floors, Pixel thermal throttling mode, workqueues, MGLRU, and BBRv3. Profiles do not touch voltage margins.",
+        caution = "Gaming & VM relaxes thermal-hal skin throttling and raises CPU/GPU/MIF/DSU floors, increasing heat and battery drain during light usage.",
+    )
+
+    val thermalControl = SettingTip(
+        title = "Thermal Throttling Control",
+        description = "Controls Pixel's userspace thermal daemon (vendor.thermal-hal) and soft passive trip points. Relaxed pauses aggressive skin-temperature clock throttling while keeping 95/100°C die trips and charging thermal limits active. Bypass Soft Throttling clears CPU, GPU, and charger soft limits and raises passive die trips +5°C (100/105°C).",
+        caution = "Bypass Soft Throttling is intended for short benchmarks or use with an active phone cooler — the device will get hot under sustained load. Hardware 115°C emergency trips are never disabled, and thermal mode always resets to Stock automatically on reboot.",
     )
 
     val kernelFeatures = SettingTip(

@@ -356,6 +356,8 @@ private fun WonderfulApp(vm: MainViewModel) {
                     2 -> TuneScreen(
                         state = state,
                         onApplySysfs = { p, v, l -> vm.applySysfs(p, v, l) },
+                        onApplyProfile = vm::applyProfile,
+                        onSetThermalMode = vm::setThermalMode,
                         onApplyAndroidSetting = vm::applyAndroidSetting,
                         onApplyMargin = vm::applyVoltageMargin,
                         onApplyVoltagePreset = vm::applyVoltagePreset,

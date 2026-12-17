@@ -27,6 +27,7 @@ import org.wonderful.kernelmanager.data.ProcessMonitorSnapshot
 import org.wonderful.kernelmanager.data.ProfileImportPreview
 import org.wonderful.kernelmanager.data.ProfileTransfer
 import org.wonderful.kernelmanager.data.SettingsStore
+import org.wonderful.kernelmanager.data.ThermalMode
 import org.wonderful.kernelmanager.data.TuningProfile
 import org.wonderful.kernelmanager.hardware.DeviceIdentifierReader
 import org.wonderful.kernelmanager.hardware.DeviceIdentifiers
@@ -75,6 +76,7 @@ data class MainUiState(
     val graphHistory: GraphHistory = GraphHistory(),
     val showOverviewGraphs: Boolean = true,
     val idroidModeEnabled: Boolean = false,
+    val thermalMode: ThermalMode = ThermalMode.STOCK,
     val bootSettings: BootSettingsState = BootSettingsState(),
     val inspectedFvTable: FvTableInfo? = null,
     val importPreview: ProfileImportPreview? = null,
@@ -126,6 +128,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val hw = HardwareDetector.detect(appContext)
             val snap = runCatching { repo.poll(hw) }.getOrNull()
             val androidDisp = runCatching { repo.readAndroidDisplaySettings() }.getOrDefault(AndroidDisplaySettings())
+            val thermMode = runCatching { repo.readThermalMode(hw) }.getOrDefault(ThermalMode.STOCK)
             if (mutationGen.get() == gen) {
                 _state.update { prev ->
                     prev.copy(
@@ -134,12 +137,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         profile = hw,
                         snapshot = snap,
                         androidDisplay = androidDisp,
+                        thermalMode = thermMode,
                         graphHistory = snap?.let { appendHistory(prev.graphHistory, it) } ?: prev.graphHistory,
                         bootSettings = readBootSettings(),
                     )
                 }
             } else {
-                _state.update { it.copy(loading = false, hasRoot = rooted, profile = hw, androidDisplay = androidDisp) }
+                _state.update { it.copy(loading = false, hasRoot = rooted, profile = hw, androidDisplay = androidDisp, thermalMode = thermMode) }
             }
         }
     }
@@ -486,16 +490,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setThermalMode(mode: ThermalMode) {
+        val hw = _state.value.profile ?: return
+        viewModelScope.launch {
+            mutationGen.incrementAndGet()
+            _state.update { it.copy(busy = true) }
+            val (ok, actual) = repo.setThermalMode(hw, mode)
+            pollOnce()
+            _state.update {
+                it.copy(
+                    busy = false,
+                    thermalMode = actual,
+                    message = if (ok) {
+                        "Thermal throttling: ${actual.title}"
+                    } else {
+                        "Couldn't switch thermal mode (active: ${actual.title})"
+                    },
+                )
+            }
+        }
+    }
+
     fun applyProfile(preset: TuningProfile) {
         val hw = _state.value.profile ?: return
         viewModelScope.launch {
             mutationGen.incrementAndGet()
             _state.update { it.copy(busy = true) }
-            repo.applyProfile(hw, preset)
+            val appliedThermal = repo.applyProfile(hw, preset)
             pollOnce()
             _state.update {
                 it.copy(
                     busy = false,
+                    thermalMode = appliedThermal,
                     bootSettings = readBootSettings(),
                     message = "Applied ${preset.title} profile",
                 )

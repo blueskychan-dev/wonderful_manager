@@ -71,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.wonderful.kernelmanager.R
+import org.wonderful.kernelmanager.data.ThermalMode
 import org.wonderful.kernelmanager.data.TuningProfile
 import org.wonderful.kernelmanager.hardware.RootMethod
 import org.wonderful.kernelmanager.ui.MainUiState
@@ -677,6 +678,17 @@ fun OverviewScreen(
                         icon = Icons.Rounded.NetworkCheck,
                         monospace = true,
                     )
+                    if (state.thermalMode != ThermalMode.STOCK) {
+                        InfoKeyValueRow(
+                            label = "Thermal throttling",
+                            value = state.thermalMode.title,
+                            valueColor = if (state.thermalMode == ThermalMode.BYPASS) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        )
+                    }
                     if (state.idroidModeEnabled) {
                         InfoKeyValueRow(
                             label = "VM & emulation mode",

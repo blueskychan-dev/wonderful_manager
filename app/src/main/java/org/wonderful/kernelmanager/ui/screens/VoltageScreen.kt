@@ -1,5 +1,6 @@
 package org.wonderful.kernelmanager.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -9,14 +10,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -101,12 +103,65 @@ fun VoltageScreen(
         if (!voltSpec.writable) {
             item {
                 AlertBannerCard(
-                    icon = Icons.Rounded.WarningAmber,
-                    title = "Voltage Writes Locked by Tensor ACPM Firmware",
-                    message = "Production Tensor G4 ACPM firmware rejects voltage margin IPC (rej-margin-cmd) and hardware-protects the APM SRAM FV table read-only. Sliders are disabled rather than applying a no-op, while live factory ASV / ECT frequency-voltage tables remain available below.",
+                    icon = Icons.Rounded.Bolt,
+                    title = "Factory ASV / FV Tables (Read-Only)",
+                    message = "Production Tensor ACPM firmware locks voltage margin writes (rej-margin-cmd) and hardware-protects APM SRAM. Live factory ASV / ECT frequency-voltage tables can still be inspected below.",
                     isError = false,
                 )
             }
+
+            val grouped = voltSpec.domains.groupBy { it.group }
+            for ((groupName, domains) in grouped) {
+                val inspectable = domains.filter { it.fvTablePath != null }
+                if (inspectable.isEmpty()) continue
+                item(key = "ro_hdr_$groupName") {
+                    SectionHeader(
+                        title = groupName,
+                        icon = Icons.Rounded.TableChart,
+                        tip = if (groupName == grouped.keys.firstOrNull()) SettingTips.voltageMargins else null,
+                    )
+                }
+                item(key = "ro_card_$groupName") {
+                    TonalCard {
+                        inspectable.forEachIndexed { idx, domain ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                            val fvPath = domain.fvTablePath!!
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onInspectFvTable(domain.id, fvPath) }
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = domain.label,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "Domain: ${domain.id}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = { onInspectFvTable(domain.id, fvPath) },
+                                    shape = MaterialTheme.shapes.small,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                ) {
+                                    Text("View FV table", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return@LazyColumn
         }
 
         if (state.bootSettings.uvGuardTripped) {

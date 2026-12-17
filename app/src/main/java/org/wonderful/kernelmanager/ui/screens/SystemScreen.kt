@@ -214,7 +214,7 @@ fun SystemScreen(
             ) {
                 SwitchSettingRow(
                     title = "VM & emulation mode",
-                    subtitle = "Disables phantom process killer, raises vm.max_map_count to 262k, boosts Mali GPU headroom & fast schedutil ramp",
+                    subtitle = "Disables phantom process killer, raises vm.max_map_count to 524k, tunes Mali DVFS (8 ms poll, 467 MHz floor) & fast schedutil ramp",
                     checked = state.idroidModeEnabled,
                     enabled = state.hasRoot && !state.busy,
                     tip = SettingTips.idroidBoost,

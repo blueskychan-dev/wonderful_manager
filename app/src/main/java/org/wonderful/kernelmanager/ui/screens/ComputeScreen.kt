@@ -1,27 +1,46 @@
 package org.wonderful.kernelmanager.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Balance
+import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import org.wonderful.kernelmanager.data.ThermalMode
+import org.wonderful.kernelmanager.data.TuningProfile
 import org.wonderful.kernelmanager.hardware.GpuBackend
 import org.wonderful.kernelmanager.ui.MainUiState
 import org.wonderful.kernelmanager.ui.components.ChipSelector
@@ -35,10 +54,13 @@ import org.wonderful.kernelmanager.ui.components.TonalCard
 import org.wonderful.kernelmanager.ui.components.formatKhz
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ComputeScreen(
     state: MainUiState,
     onApplySysfs: (path: String, value: String, label: String?) -> Unit,
+    onApplyProfile: (TuningProfile) -> Unit,
+    onSetThermalMode: (ThermalMode) -> Unit,
 ) {
     val hw = state.profile ?: return
     val snap = state.snapshot
@@ -48,6 +70,124 @@ fun ComputeScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item(key = "profiles_hdr") {
+            SectionHeader(
+                title = "Quick profiles",
+                icon = Icons.Rounded.Tune,
+                tip = SettingTips.profiles,
+            )
+        }
+        item(key = "profiles_card") {
+            TonalCard {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (preset in TuningProfile.entries) {
+                        val selected = state.bootSettings.activeProfile == preset.title
+                        val profileIcon = when (preset) {
+                            TuningProfile.BATTERY -> Icons.Rounded.BatterySaver
+                            TuningProfile.BALANCED -> Icons.Rounded.Balance
+                            TuningProfile.PERFORMANCE -> Icons.Rounded.Speed
+                            TuningProfile.GAMING -> Icons.Rounded.SportsEsports
+                        }
+                        FilterChip(
+                            selected = selected,
+                            enabled = state.hasRoot && !state.busy,
+                            onClick = { onApplyProfile(preset) },
+                            label = { Text(preset.title) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (selected) Icons.Rounded.Check else profileIcon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(FilterChipDefaults.IconSize),
+                                )
+                            },
+                        )
+                    }
+                }
+                val activePreset = TuningProfile.entries.find { it.title == state.bootSettings.activeProfile }
+                if (activePreset != null) {
+                    Text(
+                        text = activePreset.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        if (hw.thermalControl.supported) {
+            item(key = "thermal_hdr") {
+                SectionHeader(
+                    title = "Thermal throttling",
+                    icon = Icons.Rounded.Thermostat,
+                    tip = SettingTips.thermalControl,
+                )
+            }
+            item(key = "thermal_card") {
+                TonalCard {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (mode in ThermalMode.entries) {
+                            val selected = state.thermalMode == mode
+                            val modeIcon = when (mode) {
+                                ThermalMode.STOCK -> Icons.Rounded.Thermostat
+                                ThermalMode.RELAXED -> Icons.Rounded.Speed
+                                ThermalMode.BYPASS -> Icons.Rounded.LocalFireDepartment
+                            }
+                            FilterChip(
+                                selected = selected,
+                                enabled = state.hasRoot && !state.busy,
+                                onClick = { onSetThermalMode(mode) },
+                                label = { Text(mode.shortLabel) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (selected) Icons.Rounded.Check else modeIcon,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(FilterChipDefaults.IconSize),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    Text(
+                        text = state.thermalMode.subtitle + " · Resets to Stock on reboot.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (state.thermalMode == ThermalMode.BYPASS) {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.errorContainer,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Soft thermal throttling bypassed. Use a phone cooler or short benchmarks only — the device will run hotter. Hardware 115°C emergency trip remains active.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             SectionHeader(
                 title = "CPU Clusters",

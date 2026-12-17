@@ -138,6 +138,15 @@ data class ThermalZoneSpec(
     val tempPath: String,
 )
 
+data class ThermalControlSpec(
+    val hasThermalHal: Boolean = false,
+    val hasCoolingDevices: Boolean = false,
+    val bigPassiveTripPath: String? = null,
+) {
+    val supported: Boolean
+        get() = hasThermalHal || hasCoolingDevices
+}
+
 data class KernelBuildDetails(
     val release: String,
     val fullVersionString: String,
@@ -303,6 +312,7 @@ data class HardwareProfile(
     val devfreqBuses: List<DevfreqBusSpec> = emptyList(),
     val miscControl: MiscControlSpec = MiscControlSpec(),
     val odpmEnergyPaths: List<String> = emptyList(),
+    val thermalControl: ThermalControlSpec = ThermalControlSpec(),
 )
 
 object HardwareDetector {
@@ -475,6 +485,7 @@ object HardwareDetector {
             devfreqBuses = platformDiscovery.devfreqBuses,
             miscControl = miscControl,
             odpmEnergyPaths = platformDiscovery.odpmEnergyPaths,
+            thermalControl = platformDiscovery.thermalControl,
         )
     }
 
@@ -487,6 +498,7 @@ object HardwareDetector {
         val devfreqBuses: List<DevfreqBusSpec> = emptyList(),
         val wakelockParams: List<Pair<String, String>> = emptyList(),
         val odpmEnergyPaths: List<String> = emptyList(),
+        val thermalControl: ThermalControlSpec = ThermalControlSpec(),
     )
 
     private suspend fun discoverPlatformPaths(existProbe: Set<String>): PlatformDiscovery {
@@ -546,7 +558,7 @@ object HardwareDetector {
                   IFS= read -r ag < "${'$'}d/available_governors" 2>/dev/null
                   [ -n "${'$'}af" ] && echo "DF=${'$'}n|${'$'}d|${'$'}af|${'$'}ag"
                   DF_CNT=$((DF_CNT + 1))
-                  [ "${'$'}DF_CNT" -ge 6 ] && break
+                  [ "${'$'}DF_CNT" -ge 12 ] && break
                   ;;
               esac
             done
@@ -560,6 +572,23 @@ object HardwareDetector {
                 *odpm*|*ODPM*) echo "ODPM=${'$'}o/energy_value" ;;
               esac
             done
+            THAL_ST=$(getprop init.svc.vendor.thermal-hal 2>/dev/null || true)
+            [ -n "${'$'}THAL_ST" ] && echo "THAL=1"
+            for cd in /sys/class/thermal/cooling_device*; do
+              [ -r "${'$'}cd/type" ] || continue
+              ct=''; IFS= read -r ct < "${'$'}cd/type" 2>/dev/null
+              case "${'$'}ct" in
+                thermal-cpufreq-*|thermal-gpufreq-*) echo "TCOOL=1"; break ;;
+              esac
+            done
+            for tz in /sys/class/thermal/thermal_zone*; do
+              [ -r "${'$'}tz/type" ] && [ -r "${'$'}tz/trip_point_2_temp" ] || continue
+              tzt=''; IFS= read -r tzt < "${'$'}tz/type" 2>/dev/null
+              if [ "${'$'}tzt" = "BIG" ]; then
+                echo "TBIGTRIP=${'$'}tz/trip_point_2_temp"
+                break
+              fi
+            done
             """.trimIndent()
         ).stdout
 
@@ -567,6 +596,9 @@ object HardwareDetector {
         var bcl: String? = null
         var blDir: String? = null
         var panelDir: String? = null
+        var hasThermalHal = false
+        var hasCoolingDevs = false
+        var bigPassiveTrip: String? = null
         val dispFlags = mutableSetOf<String>()
         val tzs = mutableListOf<ThermalZoneSpec>()
         val caches = mutableListOf<String>()
@@ -580,6 +612,9 @@ object HardwareDetector {
                 line.startsWith("BL=") -> blDir = line.removePrefix("BL=").trim().takeIf { it.isNotEmpty() }
                 line.startsWith("PANEL=") -> panelDir = line.removePrefix("PANEL=").trim().takeIf { it.isNotEmpty() }
                 line.startsWith("DISP=") -> dispFlags += line.removePrefix("DISP=").trim()
+                line == "THAL=1" -> hasThermalHal = true
+                line == "TCOOL=1" -> hasCoolingDevs = true
+                line.startsWith("TBIGTRIP=") -> bigPassiveTrip = line.removePrefix("TBIGTRIP=").trim().takeIf { it.isNotEmpty() }
                 line.startsWith("TZ=") -> {
                     val rest = line.removePrefix("TZ=")
                     val sep = rest.indexOf('|')
@@ -630,7 +665,26 @@ object HardwareDetector {
             kcalDir = if ("/sys/devices/platform/kcal_ctrl.0/kcal" in existProbe) "/sys/devices/platform/kcal_ctrl.0" else null,
             mdnieDir = if ("/sys/class/mdnie/mdnie/mode" in existProbe) "/sys/class/mdnie/mdnie" else null,
         )
-        return PlatformDiscovery(ufs, bcl, tzs, caches.distinct(), displayCtrl, devfreqs, wakelocks, odpmPaths.distinct())
+        val sortedDevfreqs = devfreqs.sortedBy { bus ->
+            val lo = bus.name.lowercase()
+            when {
+                "mif" in lo -> 0
+                "dsu" in lo -> 1
+                "bci" in lo -> 2
+                "intcam" in lo -> 7
+                "int" in lo -> 3
+                "disp" in lo -> 4
+                "tpu" in lo -> 5
+                "cam" in lo -> 8
+                else -> 6
+            }
+        }
+        val thermalCtrl = ThermalControlSpec(
+            hasThermalHal = hasThermalHal,
+            hasCoolingDevices = hasCoolingDevs,
+            bigPassiveTripPath = bigPassiveTrip,
+        )
+        return PlatformDiscovery(ufs, bcl, tzs, caches.distinct(), displayCtrl, sortedDevfreqs, wakelocks, odpmPaths.distinct(), thermalCtrl)
     }
 
     private fun prettifyDevfreqName(raw: String): String {
@@ -818,7 +872,7 @@ object HardwareDetector {
             val currentMargins = WonderfulCtl.getAllVoltageMargins()
             val probeDomain = domains.firstOrNull()?.id ?: "lit"
             val probeCur = currentMargins[probeDomain] ?: 0
-            val writable = WonderfulCtl.setVoltageMargin(probeDomain, probeCur).first
+            val writable = probeTensorVoltageWritable(probeDomain, probeCur)
             return VoltageSpec(
                 backend = VoltageBackend.WONDERFUL_TENSOR,
                 stepUv = 6250,
@@ -847,7 +901,7 @@ object HardwareDetector {
             val currentMargins = WonderfulCtl.getAllVoltageMargins()
             val probeDomain = domains.firstOrNull()?.id ?: "lit"
             val probeCur = currentMargins[probeDomain] ?: 0
-            val writable = WonderfulCtl.setVoltageMargin(probeDomain, probeCur).first
+            val writable = probeTensorVoltageWritable(probeDomain, probeCur)
             return VoltageSpec(
                 backend = VoltageBackend.WONDERFUL_TENSOR,
                 stepUv = 6250,
@@ -880,6 +934,35 @@ object HardwareDetector {
         }
 
         return VoltageSpec(VoltageBackend.NONE, 6250, -100000, 50000, emptyList())
+    }
+
+    /**
+     * Verifies whether Tensor ACPM firmware actually applies voltage margins to APM SRAM.
+     * Production Tensor G4 firmware rejects MARGIN_REQ (and can return 0 on a racy IPC reply
+     * while leaving APM SRAM untouched), so we verify real SRAM voltage movement.
+     */
+    private suspend fun probeTensorVoltageWritable(domain: String, currentUv: Int): Boolean {
+        fun parseFirstRow(raw: String?): Pair<Long, Long>? {
+            val line = raw?.lineSequence()?.map { it.trim() }?.filter { it.isNotEmpty() }?.drop(1)?.firstOrNull()
+                ?: return null
+            val cols = line.split(Regex("\\s+"))
+            if (cols.size < 3) return null
+            val bootUv = cols[1].toLongOrNull() ?: return null
+            val sramUv = cols[2].toLongOrNull() ?: return null
+            return bootUv to sramUv
+        }
+
+        val before = parseFirstRow(WonderfulCtl.readFvTable(domain))
+        if (currentUv != 0 && before != null) {
+            return before.first != before.second
+        }
+        val (ok, _) = WonderfulCtl.setVoltageMargin(domain, -6250)
+        if (!ok) return false
+        val after = parseFirstRow(WonderfulCtl.readFvTable(domain))
+        for (attempt in 0 until 3) {
+            if (WonderfulCtl.setVoltageMargin(domain, 0).first) break
+        }
+        return before != null && after != null && before.second != after.second
     }
 
     private fun detectCharger(dir: String, existProbe: Set<String>): ChargerSpec {
@@ -1495,8 +1578,41 @@ object HardwareDetector {
         }.toMap()
 
     private fun parseCompiler(procVersion: String): String? {
-        val m = Regex("\\(([^)]*(?:gcc|clang|GCC|Clang)[^)]*)\\)").find(procVersion)
-        return m?.groupValues?.getOrNull(1)?.trim()?.take(80)
+        // /proc/version has nested parentheses such as:
+        // (aarch64-linux-gcc (GCC) 14.2.0, GNU ld (GNU Binutils) 2.42)
+        // Walk balanced top-level groups so inner "(GCC)" does not truncate the match.
+        var depth = 0
+        var start = -1
+        var matched: String? = null
+        for (i in procVersion.indices) {
+            when (procVersion[i]) {
+                '(' -> {
+                    if (depth == 0) start = i + 1
+                    depth++
+                }
+                ')' -> {
+                    if (depth > 0) {
+                        depth--
+                        if (depth == 0 && start >= 0) {
+                            val group = procVersion.substring(start, i).trim()
+                            if (group.contains("gcc", ignoreCase = true) || group.contains("clang", ignoreCase = true)) {
+                                matched = group
+                                break
+                            }
+                            start = -1
+                        }
+                    }
+                }
+            }
+        }
+        val raw = matched ?: return null
+        val cleaned = raw
+            .replace(" (GCC)", "")
+            .replace(" (GNU Binutils)", "")
+            .replace(", ", " · ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return cleaned.take(96).ifBlank { null }
     }
 
     private fun formatEpochOrDate(raw: String?): String? {
