@@ -27,10 +27,18 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeveloperBoard
+import androidx.compose.material.icons.rounded.DisplaySettings
 import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.LayersClear
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.SdStorage
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -153,7 +161,7 @@ fun DeviceScreen(
         }
 
         if (visible(DeviceCategory.HARDWARE)) {
-            item(key = "h-id") { SectionHeader("Device") }
+            item(key = "h-id") { SectionHeader("Device", icon = Icons.Rounded.PhoneAndroid) }
             item(key = "c-id") {
                 TonalCard {
                     InfoKeyValueRow("Model", "${dev.manufacturer} ${dev.model}")
@@ -170,7 +178,7 @@ fun DeviceScreen(
                 }
             }
 
-            item(key = "h-cpu") { SectionHeader("CPU") }
+            item(key = "h-cpu") { SectionHeader("CPU", icon = Icons.Rounded.Memory) }
             item(key = "c-cpu") {
                 TonalCard {
                     InfoKeyValueRow("Cores", "${dev.cpuCores} (${build.arch})", monospace = true)
@@ -215,7 +223,7 @@ fun DeviceScreen(
                 }
             }
 
-            item(key = "h-disp") { SectionHeader("Display") }
+            item(key = "h-disp") { SectionHeader("Display", icon = Icons.Rounded.DisplaySettings) }
             item(key = "c-disp") {
                 TonalCard {
                     InfoKeyValueRow("Active mode", dev.displaySummary, monospace = true)
@@ -225,7 +233,7 @@ fun DeviceScreen(
                 }
             }
 
-            item(key = "h-mem") { SectionHeader("Memory & storage") }
+            item(key = "h-mem") { SectionHeader("Memory & storage", icon = Icons.Rounded.SdStorage) }
             item(key = "c-mem") {
                 TonalCard {
                     val ramTotal = (snap?.ramTotalMb ?: dev.ramTotalMb).coerceAtLeast(1L)
@@ -265,7 +273,7 @@ fun DeviceScreen(
         }
 
         if (visible(DeviceCategory.PRIVATE)) {
-            item(key = "h-private") { SectionHeader("Identifiers") }
+            item(key = "h-private") { SectionHeader("Identifiers", icon = Icons.Rounded.Lock) }
             item(key = "c-private") {
                 IdentifiersCard(
                     identifiers = identifiers,
@@ -279,7 +287,7 @@ fun DeviceScreen(
         }
 
         if (visible(DeviceCategory.OS)) {
-            item(key = "h-os") { SectionHeader("Software") }
+            item(key = "h-os") { SectionHeader("Software", icon = Icons.Rounded.Android) }
             item(key = "c-os") {
                 TonalCard {
                     InfoKeyValueRow("Android", "${dev.androidRelease} (API ${dev.sdkInt})")
@@ -291,7 +299,7 @@ fun DeviceScreen(
                     InfoKeyValueRow("Baseband", dev.baseband, monospace = true)
                 }
             }
-            item(key = "h-boot") { SectionHeader("Boot & security") }
+            item(key = "h-boot") { SectionHeader("Boot & security", icon = Icons.Rounded.Security) }
             item(key = "c-boot") {
                 TonalCard {
                     dev.activeSlot?.let { InfoKeyValueRow("Active slot", it, monospace = true) }
@@ -313,10 +321,10 @@ fun DeviceScreen(
         }
 
         if (visible(DeviceCategory.KERNEL)) {
-            item(key = "h-kbuild") { SectionHeader("Kernel build") }
+            item(key = "h-kbuild") { SectionHeader("Kernel build", icon = Icons.Rounded.DeveloperBoard) }
             item(key = "c-kbuild") { KernelBuildCard(features) }
 
-            item(key = "h-root") { SectionHeader("Root") }
+            item(key = "h-root") { SectionHeader("Root", icon = Icons.Rounded.AdminPanelSettings) }
             item(key = "c-root") {
                 TonalCard {
                     RootManagerRow(features, hasRoot)
@@ -343,7 +351,7 @@ fun DeviceScreen(
                 }
             }
 
-            item(key = "h-virt") { SectionHeader("Virtualization") }
+            item(key = "h-virt") { SectionHeader("Virtualization", icon = Icons.Rounded.ViewInAr) }
             item(key = "c-virt") {
                 TonalCard {
                     InfoKeyValueRow("KVM", virt.kvmMode)
@@ -372,7 +380,7 @@ fun DeviceScreen(
         }
 
         if (visible(DeviceCategory.HEALTH)) {
-            item(key = "h-health") { SectionHeader("Battery & storage health") }
+            item(key = "h-health") { SectionHeader("Battery & storage health", icon = Icons.Rounded.BatteryChargingFull) }
             item(key = "c-health") {
                 TonalCard {
                     InfoKeyValueRow("Battery health", bat.healthLabel + (bat.healthPercent?.let { " ($it%)" }.orEmpty()))
@@ -401,7 +409,7 @@ fun DeviceScreen(
         }
 
         if (visible(DeviceCategory.SENSORS) && dev.sensors.isNotEmpty()) {
-            item(key = "h-sensors") { SectionHeader("Sensors (${dev.sensors.size})") }
+            item(key = "h-sensors") { SectionHeader("Sensors (${dev.sensors.size})", icon = Icons.Rounded.Sensors) }
             item(key = "c-sensors") {
                 TonalCard {
                     val shown = if (showAllSensors) dev.sensors else dev.sensors.take(8)
@@ -530,11 +538,10 @@ private fun KernelBuildCard(features: FeatureFlags) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (build.isWonderfulKernel) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_wonderful_mark),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(24.dp),
+                Image(
+                    painter = painterResource(R.drawable.ic_wonderful_logo),
+                    contentDescription = "Wonderful Kernel",
+                    modifier = Modifier.size(28.dp),
                 )
             }
             Text(

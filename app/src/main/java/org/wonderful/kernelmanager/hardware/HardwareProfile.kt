@@ -120,6 +120,7 @@ data class VoltageSpec(
     val minUv: Int,
     val maxUv: Int,
     val domains: List<VoltageDomainSpec>,
+    val writable: Boolean = true,
 )
 
 data class ChargerSpec(
@@ -814,12 +815,17 @@ object HardwareDetector {
                     fvTablePath = "${WonderfulCtl.FV_PREFIX}$id",
                 )
             }
+            val currentMargins = WonderfulCtl.getAllVoltageMargins()
+            val probeDomain = domains.firstOrNull()?.id ?: "lit"
+            val probeCur = currentMargins[probeDomain] ?: 0
+            val writable = WonderfulCtl.setVoltageMargin(probeDomain, probeCur).first
             return VoltageSpec(
                 backend = VoltageBackend.WONDERFUL_TENSOR,
                 stepUv = 6250,
                 minUv = -100000,
                 maxUv = 50000,
                 domains = domains,
+                writable = writable,
             )
         }
 
@@ -838,12 +844,17 @@ object HardwareDetector {
                     fvTablePath = if (hasFv) "$fvDir/$id" else null,
                 )
             }
+            val currentMargins = WonderfulCtl.getAllVoltageMargins()
+            val probeDomain = domains.firstOrNull()?.id ?: "lit"
+            val probeCur = currentMargins[probeDomain] ?: 0
+            val writable = WonderfulCtl.setVoltageMargin(probeDomain, probeCur).first
             return VoltageSpec(
                 backend = VoltageBackend.WONDERFUL_TENSOR,
                 stepUv = 6250,
                 minUv = -100000,
                 maxUv = 50000,
                 domains = domains,
+                writable = writable,
             )
         }
 

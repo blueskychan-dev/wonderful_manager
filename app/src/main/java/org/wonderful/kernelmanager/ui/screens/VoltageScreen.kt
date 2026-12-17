@@ -98,6 +98,17 @@ fun VoltageScreen(
             return@LazyColumn
         }
 
+        if (!voltSpec.writable) {
+            item {
+                AlertBannerCard(
+                    icon = Icons.Rounded.WarningAmber,
+                    title = "Voltage Writes Locked by Tensor ACPM Firmware",
+                    message = "Production Tensor G4 ACPM firmware rejects voltage margin IPC (rej-margin-cmd) and hardware-protects the APM SRAM FV table read-only. Sliders are disabled rather than applying a no-op, while live factory ASV / ECT frequency-voltage tables remain available below.",
+                    isError = false,
+                )
+            }
+        }
+
         if (state.bootSettings.uvGuardTripped) {
             item {
                 AlertBannerCard(
@@ -136,12 +147,13 @@ fun VoltageScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    val canWrite = state.hasRoot && voltSpec.writable
                     val litLive = snap?.voltageMarginsUv?.get("lit") ?: 0
                     val bigLive = snap?.voltageMarginsUv?.get("big") ?: 0
                     for ((label, uv) in uvPresets) {
                         FilterChip(
                             selected = litLive == uv && bigLive == uv,
-                            enabled = state.hasRoot,
+                            enabled = canWrite,
                             onClick = { onApplyVoltagePreset(uv, label) },
                             label = { Text(label) },
                         )
@@ -149,7 +161,7 @@ fun VoltageScreen(
                 }
                 OutlinedButton(
                     onClick = onResetAll,
-                    enabled = state.hasRoot,
+                    enabled = state.hasRoot && voltSpec.writable,
                     shape = MaterialTheme.shapes.medium,
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error,
@@ -173,7 +185,7 @@ fun VoltageScreen(
                         voltSpec = voltSpec,
                         stepCount = stepCount,
                         liveUv = liveUv,
-                        hasRoot = state.hasRoot,
+                        canWrite = state.hasRoot && voltSpec.writable,
                         onApplyMargin = onApplyMargin,
                         onInspectFvTable = onInspectFvTable,
                     )
@@ -189,7 +201,7 @@ private fun VoltageDomainCard(
     voltSpec: VoltageSpec,
     stepCount: Int,
     liveUv: Int,
-    hasRoot: Boolean,
+    canWrite: Boolean,
     onApplyMargin: (domainId: String, path: String, uv: Int) -> Unit,
     onInspectFvTable: (domainId: String, fvTablePath: String) -> Unit,
 ) {
@@ -249,7 +261,7 @@ private fun VoltageDomainCard(
         ) {
             FilledTonalIconButton(
                 onClick = { stepBy(-1) },
-                enabled = hasRoot && liveUv > voltSpec.minUv,
+                enabled = canWrite && liveUv > voltSpec.minUv,
                 modifier = Modifier.size(34.dp),
             ) {
                 Icon(Icons.Rounded.Remove, contentDescription = "-6.25 mV", modifier = Modifier.size(18.dp))
@@ -269,13 +281,13 @@ private fun VoltageDomainCard(
                 },
                 valueRange = voltSpec.minUv.toFloat()..voltSpec.maxUv.toFloat(),
                 steps = stepCount.coerceAtLeast(0),
-                enabled = hasRoot,
+                enabled = canWrite,
                 modifier = Modifier.weight(1f),
             )
 
             FilledTonalIconButton(
                 onClick = { stepBy(1) },
-                enabled = hasRoot && liveUv < voltSpec.maxUv,
+                enabled = canWrite && liveUv < voltSpec.maxUv,
                 modifier = Modifier.size(34.dp),
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = "+6.25 mV", modifier = Modifier.size(18.dp))
@@ -294,14 +306,14 @@ private fun VoltageDomainCard(
                             sliderUv = 0f
                             onApplyMargin(domain.id, domain.marginPath, 0)
                         },
-                        enabled = hasRoot,
+                        enabled = canWrite,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     ) {
                         Text("Reset 0 mV", style = MaterialTheme.typography.labelMedium)
                     }
                 } else {
                     Text(
-                        text = "Stock voltage",
+                        text = if (canWrite) "Stock voltage" else "Firmware locked (read-only)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

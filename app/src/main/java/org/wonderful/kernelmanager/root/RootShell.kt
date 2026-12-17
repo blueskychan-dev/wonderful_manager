@@ -169,6 +169,14 @@ object RootShell {
                 sb.append("if [ -r ").append(q).append(" ]; then echo ")
                     .append(shellQuote("$sep$p"))
                     .append("; cat ").append(q).append(" 2>/dev/null; echo ''; fi\n")
+            } else if (p.startsWith("/proc/sys/")) {
+                // Linux proc_dointvec rejects 1-byte reads after ppos > 0, so mksh's
+                // `read -r` truncates numbers to 1 digit! mksh's `$(<file)` reads in a
+                // single buffered read with zero forks, with `cat` fallback for ash/dash.
+                sb.append("if [ -r ").append(q).append(" ]; then _v=$(<").append(q)
+                    .append(") 2>/dev/null; [ -z \"\$_v\" ] && _v=$(cat ").append(q)
+                    .append(" 2>/dev/null); echo ").append(shellQuote("$sep$p"))
+                    .append("; echo \"V:\$_v\"; fi\n")
             } else {
                 // Zero-fork built-in read; prefix with "V:" so values starting with '-' never confuse `echo`.
                 sb.append("if [ -r ").append(q).append(" ]; then _v=''; IFS= read -r _v < ")
@@ -282,10 +290,10 @@ object RootShell {
             """
             _ok=0
             $attemptChain && _ok=1
-            _v=''; IFS= read -r _v < $qPath 2>/dev/null
+            _v=$(<$qPath) 2>/dev/null; [ -z "${'$'}_v" ] && _v=$(cat $qPath 2>/dev/null)
             if [ "${'$'}_v" != ${shellQuote(value)} ]; then
               $sysctlFallback && _ok=1
-              _v=''; IFS= read -r _v < $qPath 2>/dev/null
+              _v=$(<$qPath) 2>/dev/null; [ -z "${'$'}_v" ] && _v=$(cat $qPath 2>/dev/null)
             fi
             echo "V:${'$'}_v"
             [ "${'$'}_ok" = "1" ]

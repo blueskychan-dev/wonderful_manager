@@ -2,6 +2,7 @@ package org.wonderful.kernelmanager
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -13,6 +14,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -23,12 +25,12 @@ import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,6 +96,7 @@ import org.wonderful.kernelmanager.ui.components.InfoKeyValueRow
 import org.wonderful.kernelmanager.ui.screens.AboutDialog
 import org.wonderful.kernelmanager.ui.screens.DeviceScreen
 import org.wonderful.kernelmanager.ui.screens.KernelFlasherDialog
+import org.wonderful.kernelmanager.ui.screens.MonitorScreen
 import org.wonderful.kernelmanager.ui.screens.OverviewScreen
 import org.wonderful.kernelmanager.ui.screens.PowerScreen
 import org.wonderful.kernelmanager.ui.screens.SystemScreen
@@ -207,46 +210,62 @@ private fun WonderfulApp(vm: MainViewModel) {
         )
     }
 
+    if (state.monitorOpen) {
+        BackHandler(onBack = vm::closeMonitor)
+        MonitorScreen(
+            state = state,
+            onClose = vm::closeMonitor,
+            onTogglePaused = vm::toggleMonitorPaused,
+            onRefreshNow = vm::refreshMonitorNow,
+            onCleanMemory = vm::cleanMemory,
+            onStopProcess = vm::stopProcess,
+        )
+        return
+    }
+
     val tabs = remember {
         listOf(
-            NavTab("Overview", "Wonderful", Icons.Outlined.Dashboard, Icons.Filled.Dashboard),
-            NavTab("Device", "Device", Icons.Outlined.PhoneAndroid, Icons.Filled.PhoneAndroid),
+            NavTab("Overview", "Wonderful Kernel Manager", Icons.Outlined.Dashboard, Icons.Filled.Dashboard),
+            NavTab("Device", "Device Info", Icons.Outlined.PhoneAndroid, Icons.Filled.PhoneAndroid),
             NavTab("Tune", "Tune", Icons.Outlined.Tune, Icons.Filled.Tune),
-            NavTab("Power", "Power", Icons.Outlined.BatteryChargingFull, Icons.Filled.BatteryChargingFull),
-            NavTab("System", "System", Icons.Outlined.Settings, Icons.Filled.Settings),
+            NavTab("Power", "Power & Health", Icons.Outlined.BatteryChargingFull, Icons.Filled.BatteryChargingFull),
+            NavTab("System", "System & Flasher", Icons.Outlined.Settings, Icons.Filled.Settings),
         )
     }
 
-    // One scroll behaviour per tab so each keeps its own collapsed state.
-    val scrollBehaviors = tabs.map { TopAppBarDefaults.exitUntilCollapsedScrollBehavior() }
-    val scrollBehavior = scrollBehaviors[selectedTab]
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     var overflowOpen by remember { mutableStateOf(false) }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            LargeTopAppBar(
+            TopAppBar(
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (selectedTab == 0) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_wonderful_mark),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(28.dp),
+                            Image(
+                                painter = painterResource(R.drawable.ic_wonderful_logo),
+                                contentDescription = "Wonderful Kernel Manager",
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(MaterialTheme.shapes.small),
                             )
                         }
                         Text(
                             text = tabs[selectedTab].title,
+                            style = if (selectedTab == 0) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 },
                 actions = {
+                    IconButton(onClick = vm::openMonitor) {
+                        Icon(Icons.Rounded.MonitorHeart, contentDescription = "Monitor & RAM Cleaner")
+                    }
                     IconButton(onClick = { vm.refreshHardware() }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
                     }
@@ -323,8 +342,9 @@ private fun WonderfulApp(vm: MainViewModel) {
                         onApplyProfile = vm::applyProfile,
                         onToggleGraphs = vm::setShowOverviewGraphs,
                         onOpenDeviceInfo = { selectedTab = 1 },
-                        onRequestExportProfile = launchExport,
-                        onRequestImportProfile = launchImport,
+                        onOpenMonitor = vm::openMonitor,
+                        onOpenTune = { selectedTab = 2 },
+                        onOpenPower = { selectedTab = 3 },
                         onRequestFlashKernel = launchFlashPicker,
                     )
                     1 -> DeviceScreen(

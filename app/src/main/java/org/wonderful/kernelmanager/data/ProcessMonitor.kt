@@ -134,6 +134,8 @@ class ProcessMonitor(private val context: Context) {
                         val pcpu = parts[3].toFloatOrNull() ?: 0f
                         val name = parts[4].trim()
                         if (name.startsWith("[") && name.endsWith("]") && rssKb == 0L && pcpu < 0.2f) continue
+                        // Exclude our own transient sampling commands
+                        if (name == "ps" || name == "grep" || name == "awk" || name == "sort" || name == "head" || name == "tail") continue
                         psRows += RawPs(pid, uid, rssKb, pcpu, name)
                     }
                 }

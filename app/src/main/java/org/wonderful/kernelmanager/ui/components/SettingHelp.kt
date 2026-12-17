@@ -43,9 +43,9 @@ object SettingTips {
     )
 
     val voltageMargins = SettingTip(
-        title = "SRAM / ACPM Voltage Margins (Undervolting)",
-        description = "Applies per-domain voltage offsets in 6.25 mV steps directly to the live APM SRAM FV table (clamped safely above the 450 mV PMIC rail floor). Negative values measurably lower real hardware rail voltage and ODPM power at the same clocks; FV/ECT Table reads back live SRAM microvolts.",
-        caution = "Aggressive undervolting WILL cause sudden freezes, GPU glitches, or random reboots because every chip has different silicon quality (ASV bin). Step down slowly (-12.5 mV at a time), stress-test thoroughly, and keep Apply UV on Boot disabled until proven 100% stable.",
+        title = "ACPM Voltage Margins & ASV FV Tables",
+        description = "Applies per-domain voltage offsets in 6.25 mV steps on unlocked Exynos/dev-fused Tensor ACPM firmware, and reads live factory ASV / ECT frequency-voltage tables via Wonderful Kernel's root-only supercall. On production Tensor G4 silicon, ACPM firmware rejects margin writes (rej-margin-cmd) and write-protects APM SRAM, so FV tables remain read-only.",
+        caution = "On devices where ACPM accepts voltage writes (such as Exynos 9810), aggressive undervolting can cause freezes or reboots — step down slowly (-12.5 mV at a time) and stress-test before enabling Apply UV on Boot.",
     )
 
     val odpmRails = SettingTip(

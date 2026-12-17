@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.wonderful.kernelmanager.R
@@ -96,8 +97,6 @@ fun OverviewScreen(
     onOpenMonitor: () -> Unit,
     onOpenTune: () -> Unit,
     onOpenPower: () -> Unit,
-    onRequestExportProfile: () -> Unit,
-    onRequestImportProfile: () -> Unit,
     onRequestFlashKernel: () -> Unit,
 ) {
     val hw = state.profile ?: return
@@ -273,47 +272,47 @@ fun OverviewScreen(
                         }
                     }
 
-                    // Useful 1-tap action strip
-                    FlowRow(
+                    // Useful 1-tap action strip (fits cleanly on one row)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Button(
                             onClick = onRequestFlashKernel,
                             enabled = state.hasRoot && !state.busy,
-                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         ) {
                             Icon(
                                 Icons.Rounded.SystemUpdate,
                                 contentDescription = null,
-                                modifier = Modifier.size(ButtonDefaults.IconSize),
+                                modifier = Modifier.size(18.dp),
                             )
-                            Spacer(modifier = Modifier.width(ButtonDefaults.IconSpacing))
-                            Text("Flash")
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Flash", maxLines = 1)
                         }
                         FilledTonalButton(
                             onClick = onOpenMonitor,
-                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         ) {
                             Icon(
                                 Icons.Rounded.MonitorHeart,
                                 contentDescription = null,
-                                modifier = Modifier.size(ButtonDefaults.IconSize),
+                                modifier = Modifier.size(18.dp),
                             )
-                            Spacer(modifier = Modifier.width(ButtonDefaults.IconSpacing))
-                            Text("Monitor & Clean")
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Monitor", maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = onOpenDeviceInfo,
-                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         ) {
                             Icon(
                                 Icons.Rounded.PhoneAndroid,
                                 contentDescription = null,
-                                modifier = Modifier.size(ButtonDefaults.IconSize),
+                                modifier = Modifier.size(18.dp),
                             )
-                            Spacer(modifier = Modifier.width(ButtonDefaults.IconSpacing))
-                            Text("Specs")
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Specs", maxLines = 1)
                         }
                     }
                 }
@@ -326,10 +325,10 @@ fun OverviewScreen(
                 val ramTotal = snap.ramTotalMb.takeIf { it > 0L } ?: dev.ramTotalMb.coerceAtLeast(1L)
                 val ramPct = ((snap.ramUsedMb * 100f) / ramTotal).coerceIn(0f, 100f)
                 val maxClusterKhz = snap.clusters.maxOfOrNull { it.curKhz } ?: 0L
-                val watts = if (abs(snap.battery.powerWatts) >= 0.05f) {
-                    String.format("%+.1f W", snap.battery.powerWatts)
+                val batSub = if (abs(snap.battery.powerWatts) >= 0.05f) {
+                    String.format("%+.1f W · %.1f°C", snap.battery.powerWatts, snap.battery.tempC)
                 } else {
-                    String.format("%.1f°C", snap.battery.tempC)
+                    String.format("%s · %.1f°C", snap.battery.status, snap.battery.tempC)
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -363,7 +362,7 @@ fun OverviewScreen(
                             icon = Icons.Rounded.BatteryChargingFull,
                             title = "Battery",
                             value = "${snap.battery.capacityPct}%",
-                            subtitle = "$watts · ${String.format("%.1f°C", snap.battery.tempC)}",
+                            subtitle = batSub,
                             accent = MaterialTheme.colorScheme.primary,
                             onClick = onOpenPower,
                             modifier = Modifier.weight(1f),
@@ -413,7 +412,6 @@ fun OverviewScreen(
             )
         }
         item {
-            val rootPainter = rootMethodPainter(features.rootMethod)
             TonalCard {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -698,6 +696,60 @@ fun OverviewScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun OverviewGlanceTile(
+    icon: ImageVector,
+    title: String,
+    value: String,
+    subtitle: String,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.clip(MaterialTheme.shapes.large).clickable(onClick = onClick),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleLarge,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
