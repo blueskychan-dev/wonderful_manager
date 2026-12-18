@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import org.wonderful.kernelmanager.data.MemoryCleanMode
 import org.wonderful.kernelmanager.hardware.GpuBackend
+import org.wonderful.kernelmanager.hardware.SocFamily
 import org.wonderful.kernelmanager.ui.MainUiState
 import org.wonderful.kernelmanager.ui.theme.ThemeMode
 import org.wonderful.kernelmanager.ui.components.AlertBannerCard
@@ -92,6 +93,7 @@ fun SystemScreen(
     onRunFstrim: () -> Unit,
     onSetSelinuxEnforcing: (Boolean) -> Unit,
     onSetIdroidMode: (Boolean) -> Unit,
+    onSetPixelPkvmDisabled: (Boolean) -> Unit = {},
     onRequestFlashKernel: () -> Unit,
     onBackupBootPartitions: () -> Unit,
     onReboot: (String) -> Unit,
@@ -110,6 +112,39 @@ fun SystemScreen(
     val virt = hw.features.virtualization
 
     var pendingRebootMode by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingPkvmToggle by remember { mutableStateOf<Boolean?>(null) }
+
+    pendingPkvmToggle?.let { disablePkvm ->
+        AlertDialog(
+            onDismissRequest = { pendingPkvmToggle = null },
+            icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null) },
+            title = { Text(if (disablePkvm) "Disable pKVM for QEMU?" else "Restore Protected KVM?") },
+            text = {
+                Text(
+                    if (disablePkvm) {
+                        "Patches only the active boot partition to switch pKVM to standard nVHE on next boot (fixes QEMU -EPERM on readonly/dirty-log memslots). vendor_boot and dm-verity stay untouched."
+                    } else {
+                        "Restores stock Protected KVM (pKVM) mode in the active boot partition on next boot."
+                    },
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingPkvmToggle = null
+                        onSetPixelPkvmDisabled(disablePkvm)
+                    },
+                ) {
+                    Text("Patch boot")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPkvmToggle = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 
     pendingRebootMode?.let { (label, mode) ->
         AlertDialog(
@@ -244,6 +279,17 @@ fun SystemScreen(
                     tip = vmTip,
                     onCheckedChange = onSetIdroidMode,
                 )
+
+                if ((hw.socFamily == SocFamily.TENSOR_G4 || hw.socFamily == SocFamily.TENSOR_LEGACY) && hw.features.build.isWonderfulKernel && virt.hasKvmDevice) {
+                    HorizontalDivider()
+                    SwitchSettingRow(
+                        title = "Disable pKVM (nVHE for QEMU)",
+                        subtitle = "Patches boot.img only (keeps vendor_boot & dm-verity stock). Requires reboot.",
+                        checked = state.pkvmOverrideDisabled,
+                        enabled = state.hasRoot && !state.busy,
+                        onCheckedChange = { pendingPkvmToggle = it },
+                    )
+                }
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),

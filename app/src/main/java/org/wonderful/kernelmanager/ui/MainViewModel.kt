@@ -81,6 +81,7 @@ data class MainUiState(
     val showOverviewGraphs: Boolean = true,
     val themeConfig: ThemeConfig = ThemeConfig(),
     val idroidModeEnabled: Boolean = false,
+    val pkvmOverrideDisabled: Boolean = false,
     val thermalMode: ThermalMode = ThermalMode.STOCK,
     val bootSettings: BootSettingsState = BootSettingsState(),
     val inspectedFvTable: FvTableInfo? = null,
@@ -145,6 +146,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         loading = false,
                         hasRoot = rooted,
                         profile = hw,
+                        pkvmOverrideDisabled = hw.features.virtualization.kvmMode.contains("overridden", ignoreCase = true),
                         snapshot = snap,
                         androidDisplay = androidDisp,
                         thermalMode = thermMode,
@@ -471,6 +473,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         ok -> "VM & emulation mode off"
                         else -> "Couldn't change VM & emulation mode (check root)"
                     },
+                )
+            }
+        }
+    }
+
+    fun setPixelPkvmDisabled(disablePkvm: Boolean) {
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            val (ok, msg) = repo.setPixelPkvmDisabled(disablePkvm)
+            _state.update {
+                it.copy(
+                    busy = false,
+                    pkvmOverrideDisabled = if (ok) disablePkvm else it.pkvmOverrideDisabled,
+                    message = msg,
                 )
             }
         }

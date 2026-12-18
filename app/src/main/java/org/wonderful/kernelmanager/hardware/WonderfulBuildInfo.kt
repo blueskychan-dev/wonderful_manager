@@ -57,7 +57,7 @@ object TrustedMaintainers {
             keyId = "blueskychan-dev",
             name = "Phapoom Saksri",
             github = "blueskychan-dev",
-            spkiBase64 = null,
+            spkiBase64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE663Vdz5SWqCle8gZfq2R/cvW67cf8Ebsx+WMe0EbresZF4rIayaRqcY2oyq2AEDBEdsKXqnuL0Cedc+qaV8V4A==",
         ),
     )
 

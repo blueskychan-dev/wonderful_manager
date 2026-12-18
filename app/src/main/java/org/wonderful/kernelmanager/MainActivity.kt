@@ -398,6 +398,7 @@ private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.u
                         onRunFstrim = vm::runFstrim,
                         onSetSelinuxEnforcing = vm::setSelinuxEnforcing,
                         onSetIdroidMode = vm::setIdroidMode,
+                        onSetPixelPkvmDisabled = vm::setPixelPkvmDisabled,
                         onRequestFlashKernel = launchFlashPicker,
                         onBackupBootPartitions = vm::backupBootPartitions,
                         onReboot = vm::rebootDevice,

@@ -1616,7 +1616,11 @@ class KernelRepository(
                     val unlockMax = if (profile.gpu.maxClockNode == "dvfs_max_lock") "0" else profile.gpu.availableFreqsKhz.lastOrNull()?.toString()
                     unlockMin?.let { writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to it }
                     unlockMax?.let { writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to it }
-                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "98"
+                    if (profile.gpu.hasHighspeedClock) writes += "${profile.gpu.basePath}/highspeed_clock" to "455000"
+                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "75"
+                    writes += "/dev/stune/top-app/schedtune.prefer_idle" to "1"
+                    writes += "/dev/stune/top-app/schedtune.boost" to "5"
+                    writes += "/dev/stune/foreground/schedtune.prefer_idle" to "1"
                 }
                 for (bus in listOfNotNull(mifBus, dsuBus, bciBus)) {
                     bus.availableFreqsHz.firstOrNull()?.let { writes += "${bus.basePath}/${bus.minFreqNode}" to it.toString() }
@@ -1666,7 +1670,11 @@ class KernelRepository(
                     val cap = profile.gpu.availableFreqsKhz[(profile.gpu.availableFreqsKhz.size * 3) / 4]
                     writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to unlockMin
                     writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to cap.toString()
-                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "98"
+                    if (profile.gpu.hasHighspeedClock) writes += "${profile.gpu.basePath}/highspeed_clock" to "338000"
+                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "85"
+                    writes += "/dev/stune/top-app/schedtune.prefer_idle" to "0"
+                    writes += "/dev/stune/top-app/schedtune.boost" to "0"
+                    writes += "/dev/stune/foreground/schedtune.prefer_idle" to "0"
                 }
                 for (bus in listOfNotNull(mifBus, dsuBus, bciBus)) {
                     bus.availableFreqsHz.firstOrNull()?.let { writes += "${bus.basePath}/${bus.minFreqNode}" to it.toString() }
@@ -1710,7 +1718,11 @@ class KernelRepository(
                     val unlockMax = if (profile.gpu.maxClockNode == "dvfs_max_lock") "0" else profile.gpu.availableFreqsKhz.last().toString()
                     writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to gpuFloor.toString()
                     writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to unlockMax
-                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "85"
+                    if (profile.gpu.hasHighspeedClock) writes += "${profile.gpu.basePath}/highspeed_clock" to "546000"
+                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "70"
+                    writes += "/dev/stune/top-app/schedtune.prefer_idle" to "1"
+                    writes += "/dev/stune/top-app/schedtune.boost" to "10"
+                    writes += "/dev/stune/foreground/schedtune.prefer_idle" to "1"
                 }
                 mifBus?.let { bus ->
                     findBusFreqAtLeast(bus, 1_014_000L)?.let { writes += "${bus.basePath}/${bus.minFreqNode}" to it.toString() }
@@ -1761,7 +1773,11 @@ class KernelRepository(
                     val unlockMax = if (profile.gpu.maxClockNode == "dvfs_max_lock") "0" else profile.gpu.availableFreqsKhz.last().toString()
                     writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to floor.toString()
                     writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to unlockMax
-                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "75"
+                    if (profile.gpu.hasHighspeedClock) writes += "${profile.gpu.basePath}/highspeed_clock" to "546000"
+                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "70"
+                    writes += "/dev/stune/top-app/schedtune.prefer_idle" to "1"
+                    writes += "/dev/stune/top-app/schedtune.boost" to "10"
+                    writes += "/dev/stune/foreground/schedtune.prefer_idle" to "1"
                 }
                 mifBus?.let { bus ->
                     findBusFreqAtLeast(bus, 1_352_000L)?.let { writes += "${bus.basePath}/${bus.minFreqNode}" to it.toString() }
@@ -1806,6 +1822,64 @@ class KernelRepository(
             setThermalMode(profile, targetThermal).second
         } else {
             ThermalMode.STOCK
+        }
+    }
+
+    /**
+     * Patches only the active `boot` partition's `WND_PKVM_OFF` marker via `magiskboot`
+     * so Pixel Tensor devices can switch pKVM <-> standard nVHE without modifying
+     * `vendor_boot` (keeping stock AVB / dm-verity untouched). Requires reboot.
+     */
+    suspend fun setPixelPkvmDisabled(disablePkvm: Boolean): Pair<Boolean, String> {
+        if (!RootShell.isRootAvailable) return false to "Root required"
+        // WND_PKVM_OFF=0\0 <-> WND_PKVM_OFF=1\0
+        val fromHex = if (disablePkvm) "574e445f504b564d5f4f46463d3000" else "574e445f504b564d5f4f46463d3100"
+        val toHex = if (disablePkvm) "574e445f504b564d5f4f46463d3100" else "574e445f504b564d5f4f46463d3000"
+        val targetLabel = if (disablePkvm) "Standard nVHE (pKVM off)" else "Protected KVM (pKVM on)"
+        val script = """
+            set -e
+            MB=""
+            for c in /data/adb/ksu/bin/magiskboot /data/adb/ap/bin/magiskboot /data/adb/magisk/magiskboot; do
+                if [ -x "${'$'}c" ]; then MB="${'$'}c"; break; fi
+            done
+            if [ -z "${'$'}MB" ]; then echo "ERR:magiskboot not found"; exit 2; fi
+            SLOT=$(getprop ro.boot.slot_suffix 2>/dev/null || true)
+            BOOT="/dev/block/by-name/boot${'$'}SLOT"
+            if [ ! -e "${'$'}BOOT" ]; then echo "ERR:boot partition not found (${'$'}BOOT)"; exit 3; fi
+            WORK="/data/local/tmp/wnd_pkvm_patch"
+            rm -rf "${'$'}WORK" && mkdir -p "${'$'}WORK"
+            trap 'rm -rf "${'$'}WORK"' EXIT
+            dd if="${'$'}BOOT" of="${'$'}WORK/boot.img" bs=4096 2>/dev/null
+            mkdir -p /data/adb/wonderful
+            if [ ! -f "/data/adb/wonderful/boot_orig${'$'}SLOT.img" ]; then
+                cp "${'$'}WORK/boot.img" "/data/adb/wonderful/boot_orig${'$'}SLOT.img"
+            fi
+            cd "${'$'}WORK"
+            "${'$'}MB" unpack -h boot.img >/dev/null 2>&1
+            if [ ! -f kernel ]; then echo "ERR:kernel missing in boot.img"; exit 4; fi
+            if "${'$'}MB" hexpatch kernel "$toHex" "$toHex" >/dev/null 2>&1; then
+                echo "ALREADY"
+                exit 0
+            fi
+            if ! "${'$'}MB" hexpatch kernel "$fromHex" "$toHex" >/dev/null 2>&1; then
+                echo "ERR:Wonderful Kernel v2.6.0+ required for boot-only pKVM toggle"
+                exit 5
+            fi
+            "${'$'}MB" repack boot.img new-boot.img >/dev/null 2>&1
+            if [ ! -s new-boot.img ]; then echo "ERR:repack failed"; exit 6; fi
+            dd if=new-boot.img of="${'$'}BOOT" bs=4096 conv=fsync 2>/dev/null
+            echo "OK:${'$'}SLOT"
+        """.trimIndent()
+        val res = RootShell.exec(script)
+        val out = res.stdout.trim()
+        return when {
+            out.contains("ALREADY") -> true to "Already configured for $targetLabel (reboot if not active yet)"
+            out.contains("OK:") -> true to "Patched boot for $targetLabel — reboot to apply"
+            else -> {
+                val err = out.lineSequence().firstOrNull { it.startsWith("ERR:") }?.removePrefix("ERR:")
+                    ?: "Failed to patch boot partition"
+                false to err
+            }
         }
     }
 

@@ -12,7 +12,7 @@ FILE="$3"
 
 SIGNED_KEYS="build_date channel commit developer device github variant version"
 
-payload=$(python3 - "$FILE" <<'PY'
+sig=$(python3 - "$FILE" <<'PY' | openssl dgst -sha256 -sign "$KEY" | base64 -w0
 import sys
 path = sys.argv[1]
 kv = {}
@@ -31,8 +31,6 @@ for k in ("build_date", "channel", "commit", "developer", "device", "github", "v
         sys.stdout.write(f"{k}={kv[k]}\n")
 PY
 )
-
-sig=$(printf '%s' "$payload" | openssl dgst -sha256 -sign "$KEY" | base64 -w0)
 
 # Strip any existing key_id/signature lines and append fresh ones.
 tmp=$(mktemp)

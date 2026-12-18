@@ -1181,6 +1181,8 @@ object HardwareDetector {
                 HAS_KSUD=0; [ -e /data/adb/ksud ] && HAS_KSUD=1
                 HAS_MAGISK=0; [ -d /data/adb/magisk ] && HAS_MAGISK=1
                 HAS_APATCH=0; [ -e /data/adb/apd ] && HAS_APATCH=1
+                PKVM_OV=0; dmesg 2>/dev/null | grep -q 'overriding kvm-arm.mode=protected -> nvhe' && PKVM_OV=1
+                echo "PKVM_OV=${'$'}PKVM_OV"
                 echo "SU_V=${'$'}SU_V"
                 echo "KSUD_V=${'$'}KSUD_V"
                 echo "MAGISK_V=${'$'}MAGISK_V"
@@ -1260,7 +1262,9 @@ object HardwareDetector {
 
         val hasKvmDev = "/dev/kvm" in existProbe
         val hasExynosKvmEl2 = kv["CFG_EXYNOS_KVM"] == "1" || (soc == SocFamily.EXYNOS_9810 && hasKvmDev)
+        val pkvmOverridden = kv["PKVM_OV"] == "1"
         val kvmMode = when {
+            pkvmOverridden -> "nVHE Hypervisor (pKVM overridden)"
             cmdline?.contains("kvm-arm.mode=protected") == true -> "Protected KVM (pKVM)"
             cmdline?.contains("kvm-arm.mode=nvhe") == true -> "nVHE Hypervisor"
             cmdline?.contains("kvm-arm.mode=none") == true -> "Disabled (cmdline)"
