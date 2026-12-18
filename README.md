@@ -77,6 +77,8 @@ Created and maintained by **[Phapoom Saksri (@blueskychan-dev)](https://github.c
 
 Related kernel repositories:
 - [wonderful-mobile/android_kernel_google_zumapro](https://github.com/wonderful-mobile/android_kernel_google_zumapro) — Wonderful Kernel for Pixel 9 series (`zumapro`)
+- [wonderful-mobile/android_kernel_samsung_exynos9810](https://github.com/wonderful-mobile/android_kernel_samsung_exynos9810) — Wonderful Kernel for Galaxy S9 / S9+ / Note 9 (`exynos9810`)
+- [wonderful-mobile/android_kernel_samsung_a23xq](https://github.com/wonderful-mobile/android_kernel_samsung_a23xq) — Wonderful Kernel for Galaxy A23 5G (`a23xq`)
 
 Upstream projects and contributors whose work this app integrates with or builds upon:
 - **[Sultan Alsawaf (kerneltoast)](https://github.com/kerneltoast/android_kernel_google_tensynos)** — Tensynos kernel optimizations and CASS scheduler

@@ -261,6 +261,12 @@ fun AboutDialog(onDismiss: () -> Unit) {
                         iconPainter = painterResource(id = R.drawable.ic_linux),
                         onClick = { openUrl(context, "https://github.com/wonderful-mobile/android_kernel_google_zumapro") },
                     )
+                    SourceRepoRow(
+                        title = "Wonderful Exynos 9810 Kernel",
+                        repoPath = "wonderful-mobile/android_kernel_samsung_exynos9810",
+                        iconPainter = painterResource(id = R.drawable.ic_linux),
+                        onClick = { openUrl(context, "https://github.com/wonderful-mobile/android_kernel_samsung_exynos9810") },
+                    )
                 }
 
                 HorizontalDivider()
