@@ -213,6 +213,10 @@ data class VirtualizationInfo(
     val hasBpfJit: Boolean,
     val hasLseAtomics: Boolean,
     val hasPtrAuth: Boolean,
+    val cmdlineKvmMode: String? = null,
+    val dmesgKvmInit: String? = null,
+    val pkvmOverriddenByBoot: Boolean = false,
+    val pkvmDisabledByCmdline: Boolean = false,
 )
 
 data class FeatureFlags(
@@ -1378,8 +1382,16 @@ object HardwareDetector {
                 HAS_KSUD=0; [ -e /data/adb/ksud ] && HAS_KSUD=1
                 HAS_MAGISK=0; [ -d /data/adb/magisk ] && HAS_MAGISK=1
                 HAS_APATCH=0; [ -e /data/adb/apd ] && HAS_APATCH=1
-                PKVM_OV=0; dmesg 2>/dev/null | grep -q 'overriding kvm-arm.mode=protected -> nvhe' && PKVM_OV=1
+                DMESG_KVM=$(dmesg 2>/dev/null | grep -E 'overriding kvm-arm\.mode=protected|Protected nVHE mode initialized|Hyp mode initialized successfully|VHE mode initialized successfully' | tail -n 5 || true)
+                PKVM_OV=0; case "${'$'}DMESG_KVM" in *"overriding kvm-arm.mode=protected -> nvhe"*) PKVM_OV=1 ;; esac
+                KVM_INIT=""
+                case "${'$'}DMESG_KVM" in
+                  *"Protected nVHE mode initialized"*) KVM_INIT="protected" ;;
+                  *"Hyp mode initialized successfully"*) KVM_INIT="nvhe" ;;
+                  *"VHE mode initialized successfully"*) KVM_INIT="vhe" ;;
+                esac
                 echo "PKVM_OV=${'$'}PKVM_OV"
+                echo "KVM_INIT=${'$'}KVM_INIT"
                 echo "SU_V=${'$'}SU_V"
                 echo "KSUD_V=${'$'}KSUD_V"
                 echo "MAGISK_V=${'$'}MAGISK_V"
@@ -1459,12 +1471,31 @@ object HardwareDetector {
 
         val hasKvmDev = "/dev/kvm" in existProbe
         val hasExynosKvmEl2 = kv["CFG_EXYNOS_KVM"] == "1" || (soc == SocFamily.EXYNOS_9810 && hasKvmDev)
-        val pkvmOverridden = kv["PKVM_OV"] == "1"
+        // Linux early_param("kvm-arm.mode", ...) applies occurrences in order, so the LAST one wins.
+        // With CONFIG_CMDLINE_EXTEND=y, /proc/cmdline can contain both protected (builtin) and nvhe (appended).
+        val lastKvmCmdlineMode = cmdline?.let {
+            Regex("""(?:^|\s)kvm-arm\.mode=([^\s]+)""")
+                .findAll(it)
+                .lastOrNull()
+                ?.groupValues?.get(1)
+                ?.lowercase()
+        }
+        val dmesgKvmInit = kv["KVM_INIT"]?.takeIf { it.isNotBlank() }
+        val pkvmOverridden = kv["PKVM_OV"] == "1" ||
+            (lastKvmCmdlineMode == "protected" && (dmesgKvmInit == "nvhe" || dmesgKvmInit == "vhe"))
+        val isTensor = soc == SocFamily.TENSOR_G4 || soc == SocFamily.TENSOR_LEGACY
+        val pkvmDisabledByCmdline = when {
+            lastKvmCmdlineMode == "nvhe" || lastKvmCmdlineMode == "none" -> true
+            isTensor && hasKvmDev && lastKvmCmdlineMode == null && dmesgKvmInit != "protected" -> true
+            else -> false
+        }
         val kvmMode = when {
             pkvmOverridden -> "nVHE Hypervisor (pKVM overridden)"
-            cmdline?.contains("kvm-arm.mode=protected") == true -> "Protected KVM (pKVM)"
-            cmdline?.contains("kvm-arm.mode=nvhe") == true -> "nVHE Hypervisor"
-            cmdline?.contains("kvm-arm.mode=none") == true -> "Disabled (cmdline)"
+            lastKvmCmdlineMode == "nvhe" -> "nVHE Hypervisor (cmdline)"
+            lastKvmCmdlineMode == "none" -> "Disabled (cmdline)"
+            dmesgKvmInit == "protected" || lastKvmCmdlineMode == "protected" -> "Protected KVM (pKVM)"
+            dmesgKvmInit == "vhe" -> "VHE Hypervisor"
+            dmesgKvmInit == "nvhe" -> "nVHE Hypervisor"
             hasExynosKvmEl2 -> "Exynos EL2 nVHE (/dev/kvm)"
             hasKvmDev -> "KVM Enabled (/dev/kvm)"
             else -> "Unavailable"
@@ -1503,6 +1534,10 @@ object HardwareDetector {
             hasBpfJit = kv["CFG_BPF_JIT"] == "1" || isWonderful,
             hasLseAtomics = "atomics" in lowerFeats || "lse" in lowerFeats,
             hasPtrAuth = "paca" in lowerFeats || "pacg" in lowerFeats,
+            cmdlineKvmMode = lastKvmCmdlineMode,
+            dmesgKvmInit = dmesgKvmInit,
+            pkvmOverriddenByBoot = pkvmOverridden,
+            pkvmDisabledByCmdline = pkvmDisabledByCmdline,
         )
 
         val buildDetails = KernelBuildDetails(

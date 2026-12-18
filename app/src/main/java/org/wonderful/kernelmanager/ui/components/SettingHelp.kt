@@ -142,9 +142,9 @@ object SettingTips {
     )
 
     val kernelFlasher = SettingTip(
-        title = "AnyKernel3 Kernel Flasher",
-        description = "Flashes standard AnyKernel3 (.zip) kernel packages directly from Android using root without needing custom recovery. On Pixel 9 series with Wonderful Kernel, only boot and vendor_kernel_boot are patched so dm-verity and user data remain untouched.",
-        caution = "Always verify the archive matches your exact device codename and Android version before flashing, and use 'Backup Boot Partitions' first so you can restore via fastboot if a kernel fails to boot.",
+        title = "AnyKernel3 Kernel Flasher (A/B & After OTA)",
+        description = "Flashes standard AnyKernel3 (.zip) kernel packages directly from Android using root without custom recovery. On A/B devices you can target either the active slot or the inactive slot right after an OTA finishes installing (before rebooting) to keep Wonderful Kernel and built-in root without a PC or fastboot. On Pixel 9 series with Wonderful Kernel, only boot and vendor_kernel_boot are patched so dm-verity and user data stay intact.",
+        caution = "Always verify the archive matches your device codename and the target slot's Android/vendor version, and back up the target slot's boot partitions first.",
     )
 
     val liveGraphs = SettingTip(

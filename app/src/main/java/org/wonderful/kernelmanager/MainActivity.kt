@@ -102,6 +102,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.wonderful.kernelmanager.data.ProfileImportPreview
 import org.wonderful.kernelmanager.data.ScriptAuditor
+import org.wonderful.kernelmanager.data.FlashTargetSlot
+import org.wonderful.kernelmanager.hardware.SocFamily
 import org.wonderful.kernelmanager.ui.FlashStage
 import org.wonderful.kernelmanager.ui.MainViewModel
 import org.wonderful.kernelmanager.ui.components.InfoKeyValueRow
@@ -149,6 +151,7 @@ private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.u
     var showAbout by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showProfileUrlDialog by remember { mutableStateOf(false) }
+    var pendingFlashSlot by remember { mutableStateOf(FlashTargetSlot.ACTIVE) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -171,7 +174,7 @@ private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.u
     val flashZipLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) vm.inspectKernelZipUri(uri)
+        if (uri != null) vm.inspectKernelZipUri(uri, pendingFlashSlot)
     }
 
     val launchExport = {
@@ -184,7 +187,8 @@ private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.u
     val launchLocalScript = {
         localScriptLauncher.launch(arrayOf("text/plain", "application/x-sh", "*/*"))
     }
-    val launchFlashPicker = {
+    val launchFlashPicker: (FlashTargetSlot) -> Unit = { targetSlot ->
+        pendingFlashSlot = targetSlot
         flashZipLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
     }
 
@@ -227,10 +231,19 @@ private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.u
     }
 
     if (state.flashState.stage != FlashStage.IDLE) {
+        val hwProfile = state.profile
+        val supportsPkvm = hwProfile != null &&
+            (hwProfile.socFamily == SocFamily.TENSOR_G4 || hwProfile.socFamily == SocFamily.TENSOR_LEGACY) &&
+            hwProfile.features.build.isWonderfulKernel &&
+            hwProfile.features.virtualization.hasKvmDevice &&
+            !hwProfile.features.virtualization.pkvmDisabledByCmdline
         KernelFlasherDialog(
             flashState = state.flashState,
             activeSlot = state.profile?.deviceInfo?.activeSlot,
             hasRoot = state.hasRoot,
+            supportsPkvmOverride = supportsPkvm,
+            onSelectTargetSlot = vm::selectFlashTargetSlot,
+            onSetPreservePkvmOff = vm::setFlashPreservePkvmOff,
             onConfirmFlash = vm::startKernelFlash,
             onBackupFirst = vm::backupBootPartitions,
             onReboot = vm::rebootDevice,
@@ -468,8 +481,8 @@ private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.u
                         onOpenMonitor = vm::openMonitor,
                         onOpenTune = { selectedTab = 2 },
                         onOpenPower = { selectedTab = 3 },
-                        onRequestFlashKernel = launchFlashPicker,
-                        onFlashDownloadedZip = vm::inspectKernelZipUri,
+                        onRequestFlashKernel = { launchFlashPicker(FlashTargetSlot.ACTIVE) },
+                        onFlashDownloadedZip = { uri -> vm.inspectKernelZipUri(uri, FlashTargetSlot.ACTIVE) },
                     )
                     1 -> DeviceScreen(
                         state = state,

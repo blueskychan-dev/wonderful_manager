@@ -59,6 +59,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import org.wonderful.kernelmanager.data.FlashTargetSlot
+import org.wonderful.kernelmanager.data.KernelFlasher
 import org.wonderful.kernelmanager.data.MemoryCleanMode
 import org.wonderful.kernelmanager.hardware.GpuBackend
 import org.wonderful.kernelmanager.hardware.SocFamily
@@ -98,8 +100,8 @@ fun SystemScreen(
     onSetSelinuxEnforcing: (Boolean) -> Unit,
     onSetIdroidMode: (Boolean) -> Unit,
     onSetPixelPkvmDisabled: (Boolean) -> Unit = {},
-    onRequestFlashKernel: () -> Unit,
-    onBackupBootPartitions: () -> Unit,
+    onRequestFlashKernel: (FlashTargetSlot) -> Unit,
+    onBackupBootPartitions: (FlashTargetSlot) -> Unit,
     onReboot: (String) -> Unit,
     onRequestExportProfile: () -> Unit,
     onRequestImportProfile: () -> Unit,
@@ -194,9 +196,16 @@ fun SystemScreen(
 
         // 1. Kernel Flasher & Backups (expanded by default — quick access!)
         item {
+            val activeSlot = KernelFlasher.normalizeSlot(hw.deviceInfo.activeSlot)
+            val inactiveSlot = KernelFlasher.oppositeSlot(activeSlot)
+            val isAb = activeSlot != null && inactiveSlot != null
             ExpandableSectionCard(
                 title = "Kernel Flasher & Backups",
-                subtitle = "Flash AnyKernel3 ZIP • Backup boot partitions • Power menu",
+                subtitle = if (isAb) {
+                    "A/B active $activeSlot • inactive $inactiveSlot (After OTA) • Backups"
+                } else {
+                    "Flash AnyKernel3 ZIP • Backup boot partitions • Power menu"
+                },
                 icon = Icons.Rounded.SystemUpdate,
                 tip = SettingTips.kernelFlasher,
                 initiallyExpanded = true,
@@ -206,17 +215,17 @@ fun SystemScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilledTonalButton(
-                        onClick = onRequestFlashKernel,
+                        onClick = { onRequestFlashKernel(FlashTargetSlot.ACTIVE) },
                         enabled = state.hasRoot && !state.busy,
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Flash ZIP")
+                        Text(if (isAb) "Flash ($activeSlot)" else "Flash ZIP")
                     }
                     OutlinedButton(
-                        onClick = onBackupBootPartitions,
+                        onClick = { onBackupBootPartitions(FlashTargetSlot.ACTIVE) },
                         enabled = state.hasRoot && !state.busy,
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.weight(1f),
@@ -224,6 +233,18 @@ fun SystemScreen(
                         Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Backup Boot")
+                    }
+                }
+                if (isAb) {
+                    OutlinedButton(
+                        onClick = { onRequestFlashKernel(FlashTargetSlot.INACTIVE) },
+                        enabled = state.hasRoot && !state.busy,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Flash to Inactive Slot ($inactiveSlot · After OTA)")
                     }
                 }
                 FlowRow(
@@ -328,11 +349,20 @@ fun SystemScreen(
 
                 if ((hw.socFamily == SocFamily.TENSOR_G4 || hw.socFamily == SocFamily.TENSOR_LEGACY) && hw.features.build.isWonderfulKernel && virt.hasKvmDevice) {
                     HorizontalDivider()
+                    val pkvmChecked = virt.pkvmDisabledByCmdline || state.pkvmOverrideDisabled
+                    val pkvmSubtitle = when {
+                        virt.pkvmDisabledByCmdline ->
+                            "Already disabled via kernel cmdline (kvm-arm.mode=${virt.cmdlineKvmMode ?: "default"}) — standard nVHE is active."
+                        state.pkvmOverrideDisabled ->
+                            "Overridden to standard nVHE via boot.img patch (keeps vendor_boot & dm-verity stock). Toggle off to restore pKVM."
+                        else ->
+                            "Patches boot.img only (keeps vendor_boot & dm-verity stock). Requires reboot."
+                    }
                     SwitchSettingRow(
                         title = "Disable pKVM (nVHE for QEMU)",
-                        subtitle = "Patches boot.img only (keeps vendor_boot & dm-verity stock). Requires reboot.",
-                        checked = state.pkvmOverrideDisabled,
-                        enabled = state.hasRoot && !state.busy,
+                        subtitle = pkvmSubtitle,
+                        checked = pkvmChecked,
+                        enabled = state.hasRoot && !state.busy && !virt.pkvmDisabledByCmdline,
                         onCheckedChange = { pendingPkvmToggle = it },
                     )
                 }

@@ -70,6 +70,17 @@ class SettingsStore(context: Context) {
         get() = prefs.getString(KEY_KERNEL_MANIFEST_URL, "") ?: ""
         set(value) = prefs.edit().putString(KEY_KERNEL_MANIFEST_URL, value.trim()).apply()
 
+    /** Remembers whether the user patched boot.img WND_PKVM_OFF=1 on a given slot+kernel in case dmesg wraps. */
+    fun getPkvmBootPatchDisabled(slot: String?, kernelRelease: String): Boolean {
+        val key = "$PREFIX_PKVM_PATCH${slot.orEmpty()}:$kernelRelease"
+        return prefs.getBoolean(key, false)
+    }
+
+    fun setPkvmBootPatchDisabled(slot: String?, kernelRelease: String, disabled: Boolean) {
+        val key = "$PREFIX_PKVM_PATCH${slot.orEmpty()}:$kernelRelease"
+        prefs.edit().putBoolean(key, disabled).apply()
+    }
+
     fun saveSysfsTweak(path: String, value: String) {
         prefs.edit().putString("$PREFIX_SYSFS$path", value).apply()
     }
@@ -144,5 +155,6 @@ class SettingsStore(context: Context) {
         private const val KEY_THEME_COLOR_SOURCE = "theme_color_source"
         private const val KEY_THEME_SEED_COLOR = "theme_seed_color"
         private const val KEY_KERNEL_MANIFEST_URL = "kernel_manifest_url"
+        private const val PREFIX_PKVM_PATCH = "pkvm_patch:"
     }
 }

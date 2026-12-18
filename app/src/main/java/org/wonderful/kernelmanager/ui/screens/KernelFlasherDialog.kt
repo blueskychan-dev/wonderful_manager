@@ -3,13 +3,14 @@ package org.wonderful.kernelmanager.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -20,7 +21,9 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -35,22 +38,33 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import org.wonderful.kernelmanager.data.FlashTargetSlot
+import org.wonderful.kernelmanager.data.KernelFlasher
 import org.wonderful.kernelmanager.data.KernelZipInspect
 import org.wonderful.kernelmanager.ui.FlashSessionState
 import org.wonderful.kernelmanager.ui.FlashStage
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun KernelFlasherDialog(
     flashState: FlashSessionState,
     activeSlot: String?,
     hasRoot: Boolean,
-    onConfirmFlash: (KernelZipInspect) -> Unit,
-    onBackupFirst: () -> Unit,
+    supportsPkvmOverride: Boolean,
+    onSelectTargetSlot: (FlashTargetSlot) -> Unit,
+    onSetPreservePkvmOff: (Boolean) -> Unit,
+    onConfirmFlash: (KernelZipInspect, FlashTargetSlot, Boolean) -> Unit,
+    onBackupFirst: (FlashTargetSlot) -> Unit,
     onReboot: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val inspect = flashState.inspect
     val scrollState = rememberScrollState()
+    val normActive = KernelFlasher.normalizeSlot(activeSlot)
+    val inactiveSlot = KernelFlasher.oppositeSlot(normActive)
+    val isAbDevice = normActive != null && inactiveSlot != null
+    val effectiveTarget = if (isAbDevice) flashState.targetSlot else FlashTargetSlot.ACTIVE
+    val resolvedSlotSuffix = KernelFlasher.resolveTargetSlotSuffix(normActive, effectiveTarget)
 
     LaunchedEffect(flashState.logs.size) {
         scrollState.animateScrollTo(scrollState.maxValue)
@@ -121,7 +135,7 @@ fun KernelFlasherDialog(
                             }
                             Text(
                                 text = "Size: ${String.format("%.2f MB", inspect.sizeBytes / (1024f * 1024f))}" +
-                                    (activeSlot?.let { " • Target slot: $it" } ?: ""),
+                                    (resolvedSlotSuffix?.let { " • Target slot: $it" } ?: ""),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -137,6 +151,73 @@ fun KernelFlasherDialog(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = FontFamily.Monospace,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    if (isAbDevice) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Target A/B slot",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                FilterChip(
+                                    selected = effectiveTarget == FlashTargetSlot.ACTIVE,
+                                    onClick = { onSelectTargetSlot(FlashTargetSlot.ACTIVE) },
+                                    label = { Text("Active ($normActive)") },
+                                )
+                                FilterChip(
+                                    selected = effectiveTarget == FlashTargetSlot.INACTIVE,
+                                    onClick = { onSelectTargetSlot(FlashTargetSlot.INACTIVE) },
+                                    label = { Text("Inactive ($inactiveSlot · After OTA)") },
+                                )
+                            }
+                            if (effectiveTarget == FlashTargetSlot.INACTIVE) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                ) {
+                                    Text(
+                                        text = "Use right after an OTA finishes (before rebooting). Patches slot $inactiveSlot so you reboot into the updated OS with Wonderful Kernel and root — no PC or fastboot needed. Make sure this zip matches the OTA's Android/vendor version.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                                if (inspect.hardcodedSlotSelect.equals("active", ignoreCase = true)) {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.medium,
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                    ) {
+                                        Text(
+                                            text = "Warning: this zip's anykernel.sh explicitly forces slot_select=active and may ignore the inactive slot override.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.padding(10.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (supportsPkvmOverride) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = flashState.preservePkvmOff,
+                                onCheckedChange = onSetPreservePkvmOff,
+                            )
+                            Text(
+                                text = "Re-apply Disable pKVM (nVHE) on ${resolvedSlotSuffix ?: "boot"} after flash",
+                                style = MaterialTheme.typography.bodySmall,
                             )
                         }
                     }
@@ -169,12 +250,18 @@ fun KernelFlasherDialog(
                     }
 
                     OutlinedButton(
-                        onClick = onBackupFirst,
+                        onClick = { onBackupFirst(effectiveTarget) },
                         enabled = hasRoot,
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Backup current boot partitions first")
+                        Text(
+                            if (resolvedSlotSuffix != null) {
+                                "Backup $resolvedSlotSuffix boot partitions first"
+                            } else {
+                                "Backup current boot partitions first"
+                            },
+                        )
                     }
                 }
 
@@ -218,7 +305,7 @@ fun KernelFlasherDialog(
             when (flashState.stage) {
                 FlashStage.CONFIRM -> {
                     Button(
-                        onClick = { inspect?.let(onConfirmFlash) },
+                        onClick = { inspect?.let { onConfirmFlash(it, effectiveTarget, flashState.preservePkvmOff) } },
                         enabled = hasRoot && inspect != null,
                         colors = if (inspect?.deviceMatchesCurrent == false) {
                             ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
@@ -226,7 +313,9 @@ fun KernelFlasherDialog(
                             ButtonDefaults.buttonColors()
                         },
                     ) {
-                        Text("Flash Now")
+                        Text(
+                            if (resolvedSlotSuffix != null) "Flash to $resolvedSlotSuffix" else "Flash Now",
+                        )
                     }
                 }
                 FlashStage.SUCCESS -> {

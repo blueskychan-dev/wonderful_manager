@@ -18,6 +18,11 @@ import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipInputStream
 
+enum class FlashTargetSlot {
+    ACTIVE,
+    INACTIVE,
+}
+
 data class KernelZipInspect(
     val displayName: String,
     val cachedZipPath: String,
@@ -31,6 +36,8 @@ data class KernelZipInspect(
     val hasImage: Boolean,
     val hasDtb: Boolean,
     val deviceMatchesCurrent: Boolean,
+    val isSlotDeviceZip: Boolean = false,
+    val hardcodedSlotSelect: String? = null,
 )
 
 data class FlashOutcome(
@@ -40,6 +47,28 @@ data class FlashOutcome(
 
 object KernelFlasher {
     private const val WORK_BASE = "/data/local/tmp/wonderful_ak3"
+
+    /** Returns the opposite A/B slot suffix (`_a` <-> `_b`), or null on A-only devices. */
+    fun oppositeSlot(activeSlot: String?): String? = when (activeSlot?.trim()?.lowercase(Locale.US)) {
+        "_a", "a" -> "_b"
+        "_b", "b" -> "_a"
+        else -> null
+    }
+
+    /** Normalizes a slot string (`a` -> `_a`, `_b` -> `_b`), or null on A-only devices. */
+    fun normalizeSlot(slot: String?): String? = when (slot?.trim()?.lowercase(Locale.US)) {
+        "_a", "a" -> "_a"
+        "_b", "b" -> "_b"
+        else -> null
+    }
+
+    fun resolveTargetSlotSuffix(activeSlot: String?, targetSlot: FlashTargetSlot): String? {
+        val norm = normalizeSlot(activeSlot) ?: return null
+        return when (targetSlot) {
+            FlashTargetSlot.ACTIVE -> norm
+            FlashTargetSlot.INACTIVE -> oppositeSlot(norm)
+        }
+    }
 
     /**
      * Copies a user-picked SAF zip into app cache and inspects its AnyKernel3
@@ -113,6 +142,11 @@ object KernelFlasher {
             val kernelString = extractProp(anyKernelText, "kernel.string")
             val doDeviceCheck = extractProp(anyKernelText, "do.devicecheck") == "1"
             val supportedVersions = extractProp(anyKernelText, "supported.versions")
+            val isSlotVal = extractScriptVar(anyKernelText, "is_slot_device")
+                ?: extractScriptVar(anyKernelText, "IS_SLOT_DEVICE")
+            val isSlotDeviceZip = isSlotVal == "1" || isSlotVal.equals("auto", ignoreCase = true)
+            val hardcodedSlotSelect = extractScriptVar(anyKernelText, "slot_select")
+                ?: extractScriptVar(anyKernelText, "SLOT_SELECT")
             val devices = Regex("^\\s*device\\.name\\d+=(.+)$", RegexOption.MULTILINE)
                 .findAll(anyKernelText)
                 .map { it.groupValues[1].trim().trim('"', '\'') }
@@ -135,6 +169,8 @@ object KernelFlasher {
                 hasImage = hasImage,
                 hasDtb = hasDtb,
                 deviceMatchesCurrent = deviceMatches,
+                isSlotDeviceZip = isSlotDeviceZip,
+                hardcodedSlotSelect = hardcodedSlotSelect,
             )
         }
     }
@@ -142,10 +178,15 @@ object KernelFlasher {
     /**
      * Executes an AnyKernel3 archive in live Android BOOTMODE as root and
      * streams every output line back to [onLine].
+     *
+     * When [targetSlot] is [FlashTargetSlot.INACTIVE] on an A/B device, exports
+     * `SLOT_SELECT=inactive` (AnyKernel3's native inactive-slot flag for after-OTA
+     * flashing) so `ak3-core.sh` flips `_a` <-> `_b` across every partition block.
      */
     suspend fun flashAnyKernelZip(
         context: Context,
         inspect: KernelZipInspect,
+        targetSlot: FlashTargetSlot = FlashTargetSlot.ACTIVE,
         onLine: (String) -> Unit,
     ): FlashOutcome = withContext(Dispatchers.IO) {
         if (!RootShell.isRootAvailable) {
@@ -159,6 +200,23 @@ object KernelFlasher {
         val qZip = RootShell.shellQuote(inspect.cachedZipPath)
         val qUb = RootShell.shellQuote(updateBinary.absolutePath)
         val qBb = RootShell.shellQuote(busybox.absolutePath)
+        val slotEnvLine = when (targetSlot) {
+            FlashTargetSlot.INACTIVE -> """
+                CUR_SLOT=${'$'}(getprop ro.boot.slot_suffix 2>/dev/null || true)
+                case "${'$'}CUR_SLOT" in
+                  _a) TARGET_SLOT="_b" ;;
+                  _b) TARGET_SLOT="_a" ;;
+                  *) echo "ERROR: Inactive slot requested, but device does not report an A/B slot (slot='${'$'}CUR_SLOT')."; exit 1 ;;
+                esac
+                if [ ! -e "/dev/block/by-name/boot${'$'}TARGET_SLOT" ] && [ ! -e "/dev/block/bootdevice/by-name/boot${'$'}TARGET_SLOT" ]; then
+                  echo "ERROR: Inactive boot partition boot${'$'}TARGET_SLOT not found."
+                  exit 1
+                fi
+                echo "==> A/B After-OTA mode: active=${'$'}CUR_SLOT -> targeting inactive slot ${'$'}TARGET_SLOT (SLOT_SELECT=inactive)"
+                export SLOT_SELECT=inactive
+            """.trimIndent()
+            FlashTargetSlot.ACTIVE -> "unset SLOT_SELECT 2>/dev/null || true"
+        }
 
         val script = """
             set -u
@@ -172,6 +230,7 @@ object KernelFlasher {
               chmod 0755 "${'$'}WORK/bin/busybox"
               "${'$'}WORK/bin/busybox" --install -s "${'$'}WORK/bin" 2>/dev/null || true
             fi
+            $slotEnvLine
             export PATH="${'$'}WORK/bin:/system/bin:/vendor/bin:${'$'}PATH"
             export AKHOME="${'$'}WORK/akhome"
             sh "${'$'}WORK/update-binary" 3 1 $qZip 2>&1
@@ -213,26 +272,47 @@ object KernelFlasher {
     }
 
     /**
-     * Backs up current-slot kernel partitions (boot, vendor_kernel_boot,
-     * init_boot, dtbo if present) to Downloads/WonderfulBackups/<timestamp>/.
+     * Backs up kernel partitions (`boot`, `vendor_kernel_boot`, `init_boot`, `dtbo`
+     * if present) for either the [FlashTargetSlot.ACTIVE] or [FlashTargetSlot.INACTIVE]
+     * slot to `Downloads/WonderfulBackups/<timestamp>[_slot]/`.
      */
-    suspend fun backupBootPartitions(onLine: (String) -> Unit): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun backupBootPartitions(
+        targetSlot: FlashTargetSlot = FlashTargetSlot.ACTIVE,
+        onLine: (String) -> Unit,
+    ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             require(RootShell.isRootAvailable) { "Root access is required for partition backup" }
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val slotTag = if (targetSlot == FlashTargetSlot.INACTIVE) "-inactive" else ""
             val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val outDir = File(dlDir, "WonderfulBackups/$stamp").absolutePath
+            val outDir = File(dlDir, "WonderfulBackups/$stamp$slotTag").absolutePath
             val qOut = RootShell.shellQuote(outDir)
+            val resolveSlotBlock = if (targetSlot == FlashTargetSlot.INACTIVE) {
+                """
+                CUR_SLOT=$(getprop ro.boot.slot_suffix 2>/dev/null || true)
+                case "${'$'}CUR_SLOT" in
+                  _a) SLOT="_b" ;;
+                  _b) SLOT="_a" ;;
+                  *) echo "ERROR: Device is not A/B (active slot='${'$'}CUR_SLOT')"; exit 1 ;;
+                esac
+                echo "Backing up INACTIVE slot ${'$'}SLOT (active is ${'$'}CUR_SLOT)"
+                """.trimIndent()
+            } else {
+                """
+                SLOT=$(getprop ro.boot.slot_suffix 2>/dev/null || true)
+                [ -n "${'$'}SLOT" ] && echo "Backing up ACTIVE slot ${'$'}SLOT"
+                """.trimIndent()
+            }
 
             val cmd = """
-                SLOT=$(getprop ro.boot.slot_suffix 2>/dev/null || true)
+                $resolveSlotBlock
                 BYNAME="/dev/block/by-name"
                 [ -d "${'$'}BYNAME" ] || BYNAME=$(find /dev/block/platform -type d -name by-name 2>/dev/null | head -n 1)
                 mkdir -p $qOut || exit 1
                 COUNT=0
                 for PART in boot vendor_kernel_boot init_boot dtbo; do
                   DEV="${'$'}BYNAME/${'$'}{PART}${'$'}SLOT"
-                  [ -e "${'$'}DEV" ] || DEV="${'$'}BYNAME/${'$'}PART"
+                  [ -e "${'$'}DEV" ] || [ -n "${'$'}SLOT" ] || DEV="${'$'}BYNAME/${'$'}PART"
                   if [ -e "${'$'}DEV" ]; then
                     if dd if="${'$'}DEV" of="$outDir/${'$'}{PART}${'$'}SLOT.img" bs=4M 2>/dev/null; then
                       SZ=$(stat -c %s "$outDir/${'$'}{PART}${'$'}SLOT.img" 2>/dev/null || echo 0)
@@ -271,6 +351,11 @@ object KernelFlasher {
 
     private fun extractProp(script: String, key: String): String? {
         val m = Regex("^\\s*${Regex.escape(key)}=(.+)$", RegexOption.MULTILINE).find(script) ?: return null
+        return m.groupValues[1].trim().trim('"', '\'').takeIf { it.isNotEmpty() }
+    }
+
+    private fun extractScriptVar(script: String, key: String): String? {
+        val m = Regex("^\\s*${Regex.escape(key)}=([^;#\\s]+)", RegexOption.MULTILINE).find(script) ?: return null
         return m.groupValues[1].trim().trim('"', '\'').takeIf { it.isNotEmpty() }
     }
 

@@ -2065,17 +2065,27 @@ class KernelRepository(
     }
 
     /**
-     * Patches only the active `boot` partition's `WND_PKVM_OFF` marker via `magiskboot`
+     * Patches the `boot` partition's `WND_PKVM_OFF` marker via `magiskboot`
      * so Pixel Tensor devices can switch pKVM <-> standard nVHE without modifying
      * `vendor_boot` (keeping stock AVB / dm-verity untouched). Requires reboot.
+     *
+     * Pass [slotOverride] (`"_a"` or `"_b"`) to patch the inactive A/B slot
+     * directly (e.g. right after an OTA flash).
      */
-    suspend fun setPixelPkvmDisabled(disablePkvm: Boolean): Pair<Boolean, String> {
+    suspend fun setPixelPkvmDisabled(
+        disablePkvm: Boolean,
+        slotOverride: String? = null,
+    ): Pair<Boolean, String> {
         if (!RootShell.isRootAvailable) return false to "Root required"
         // WND_PKVM_OFF=0\0 <-> WND_PKVM_OFF=1\0
         val fromHex = if (disablePkvm) "574e445f504b564d5f4f46463d3000" else "574e445f504b564d5f4f46463d3100"
         val toHex = if (disablePkvm) "574e445f504b564d5f4f46463d3100" else "574e445f504b564d5f4f46463d3000"
         val targetLabel = if (disablePkvm) "Standard nVHE (pKVM off)" else "Protected KVM (pKVM on)"
         val bundledMb = WonderfulCtl.magiskbootPath?.let { RootShell.shellQuote(it) } ?: "''"
+        val slotExpr = when (slotOverride) {
+            "_a", "_b" -> "SLOT=${RootShell.shellQuote(slotOverride)}"
+            else -> "SLOT=$(getprop ro.boot.slot_suffix 2>/dev/null || true)"
+        }
         val script = """
             set -e
             MB=""
@@ -2083,7 +2093,7 @@ class KernelRepository(
                 if [ -n "${'$'}c" ] && [ -x "${'$'}c" ]; then MB="${'$'}c"; break; fi
             done
             if [ -z "${'$'}MB" ]; then echo "ERR:magiskboot not found"; exit 2; fi
-            SLOT=$(getprop ro.boot.slot_suffix 2>/dev/null || true)
+            $slotExpr
             BOOT="/dev/block/by-name/boot${'$'}SLOT"
             if [ ! -e "${'$'}BOOT" ]; then echo "ERR:boot partition not found (${'$'}BOOT)"; exit 3; fi
             WORK="/data/local/tmp/wnd_pkvm_patch"

@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import org.wonderful.kernelmanager.data.AndroidDisplaySettings
 import org.wonderful.kernelmanager.data.AppProfileRule
 import org.wonderful.kernelmanager.data.AppProfileStore
+import org.wonderful.kernelmanager.data.FlashTargetSlot
 import org.wonderful.kernelmanager.data.FvTableInfo
 import org.wonderful.kernelmanager.data.InstalledAppEntry
 import org.wonderful.kernelmanager.data.KernelFlasher
@@ -79,6 +80,8 @@ enum class FlashStage {
 data class FlashSessionState(
     val stage: FlashStage = FlashStage.IDLE,
     val inspect: KernelZipInspect? = null,
+    val targetSlot: FlashTargetSlot = FlashTargetSlot.ACTIVE,
+    val preservePkvmOff: Boolean = false,
     val logs: List<String> = emptyList(),
 )
 
@@ -169,13 +172,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val snap = runCatching { repo.poll(hw) }.getOrNull()
             val androidDisp = runCatching { repo.readAndroidDisplaySettings() }.getOrDefault(AndroidDisplaySettings())
             val thermMode = runCatching { repo.readThermalMode(hw) }.getOrDefault(ThermalMode.STOCK)
+            val virt = hw.features.virtualization
+            val slot = hw.deviceInfo.activeSlot
+            val kRel = hw.features.kernelRelease
+            val resolvedPkvmDisabled = when {
+                virt.pkvmDisabledByCmdline -> true
+                virt.pkvmOverriddenByBoot -> {
+                    store.setPkvmBootPatchDisabled(slot, kRel, true)
+                    true
+                }
+                virt.dmesgKvmInit == "protected" -> {
+                    store.setPkvmBootPatchDisabled(slot, kRel, false)
+                    false
+                }
+                else -> store.getPkvmBootPatchDisabled(slot, kRel)
+            }
             if (mutationGen.get() == gen) {
                 _state.update { prev ->
                     prev.copy(
                         loading = false,
                         hasRoot = rooted,
                         profile = hw,
-                        pkvmOverrideDisabled = hw.features.virtualization.kvmMode.contains("overridden", ignoreCase = true),
+                        pkvmOverrideDisabled = resolvedPkvmDisabled,
                         snapshot = snap,
                         androidDisplay = androidDisp,
                         thermalMode = thermMode,
@@ -184,7 +202,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             } else {
-                _state.update { it.copy(loading = false, hasRoot = rooted, profile = hw, androidDisplay = androidDisp, thermalMode = thermMode) }
+                _state.update { it.copy(loading = false, hasRoot = rooted, profile = hw, pkvmOverrideDisabled = resolvedPkvmDisabled, androidDisplay = androidDisp, thermalMode = thermMode) }
             }
         }
     }
@@ -508,9 +526,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setPixelPkvmDisabled(disablePkvm: Boolean) {
+        val hw = _state.value.profile
         _state.update { it.copy(busy = true) }
         viewModelScope.launch {
             val (ok, msg) = repo.setPixelPkvmDisabled(disablePkvm)
+            if (ok && hw != null) {
+                store.setPkvmBootPatchDisabled(hw.deviceInfo.activeSlot, hw.features.kernelRelease, disablePkvm)
+            }
             _state.update {
                 it.copy(
                     busy = false,
@@ -926,8 +948,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(importPreview = null) }
     }
 
-    fun inspectKernelZipUri(uri: Uri) {
+    fun inspectKernelZipUri(
+        uri: Uri,
+        initialTargetSlot: FlashTargetSlot = FlashTargetSlot.ACTIVE,
+    ) {
         val codename = _state.value.profile?.deviceCodename ?: android.os.Build.DEVICE
+        val hasAb = KernelFlasher.oppositeSlot(_state.value.profile?.deviceInfo?.activeSlot) != null
+        val targetSlot = if (hasAb) initialTargetSlot else FlashTargetSlot.ACTIVE
+        val preservePkvm = _state.value.pkvmOverrideDisabled
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
             val res = KernelFlasher.inspectZip(appContext, uri, codename)
@@ -938,6 +966,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         flashState = FlashSessionState(
                             stage = FlashStage.CONFIRM,
                             inspect = inspect,
+                            targetSlot = targetSlot,
+                            preservePkvmOff = preservePkvm,
                             logs = emptyList(),
                         ),
                     )
@@ -953,53 +983,94 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun startKernelFlash(inspect: KernelZipInspect) {
+    fun selectFlashTargetSlot(targetSlot: FlashTargetSlot) {
+        _state.update { cur ->
+            cur.copy(flashState = cur.flashState.copy(targetSlot = targetSlot))
+        }
+    }
+
+    fun setFlashPreservePkvmOff(preserve: Boolean) {
+        _state.update { cur ->
+            cur.copy(flashState = cur.flashState.copy(preservePkvmOff = preserve))
+        }
+    }
+
+    fun startKernelFlash(
+        inspect: KernelZipInspect,
+        targetSlot: FlashTargetSlot = FlashTargetSlot.ACTIVE,
+        preservePkvmOff: Boolean = false,
+    ) {
+        val activeSlot = _state.value.profile?.deviceInfo?.activeSlot
+        val targetSuffix = KernelFlasher.resolveTargetSlotSuffix(activeSlot, targetSlot)
+        val slotDesc = when {
+            targetSuffix != null && targetSlot == FlashTargetSlot.INACTIVE -> "inactive slot $targetSuffix (After OTA)"
+            targetSuffix != null -> "active slot $targetSuffix"
+            else -> "boot partition"
+        }
         viewModelScope.launch {
             _state.update {
                 it.copy(
                     busy = true,
                     flashState = it.flashState.copy(
                         stage = FlashStage.FLASHING,
-                        logs = listOf("==> Staging ${inspect.displayName}..."),
+                        targetSlot = targetSlot,
+                        preservePkvmOff = preservePkvmOff,
+                        logs = listOf("==> Staging ${inspect.displayName} for $slotDesc..."),
                     ),
                 )
             }
-            val outcome = KernelFlasher.flashAnyKernelZip(appContext, inspect) { line ->
+            val outcome = KernelFlasher.flashAnyKernelZip(appContext, inspect, targetSlot) { line ->
                 _state.update { cur ->
                     cur.copy(flashState = cur.flashState.copy(logs = cur.flashState.logs + line))
                 }
             }
-            _state.update { cur ->
-                val finalLine = if (outcome.success) {
-                    "==> Flash succeeded (exit 0). Reboot to load the new kernel."
+            val finalOk = outcome.success
+            val postLogs = mutableListOf<String>()
+            val kRel = _state.value.profile?.features?.kernelRelease.orEmpty()
+            if (outcome.success && preservePkvmOff) {
+                postLogs += "==> Re-applying Disable pKVM (nVHE) on ${targetSuffix ?: "boot"}..."
+                val (pkvmOk, pkvmMsg) = repo.setPixelPkvmDisabled(true, slotOverride = targetSuffix)
+                if (pkvmOk) store.setPkvmBootPatchDisabled(targetSuffix, kRel, true)
+                postLogs += if (pkvmOk) "==> $pkvmMsg" else "==> Warning (pKVM toggle): $pkvmMsg"
+            } else if (outcome.success && targetSuffix != null) {
+                store.setPkvmBootPatchDisabled(targetSuffix, kRel, false)
+            }
+            val finalLine = if (finalOk) {
+                if (targetSlot == FlashTargetSlot.INACTIVE && targetSuffix != null) {
+                    "==> Flash succeeded on inactive slot $targetSuffix (exit 0). Reboot to boot the updated OTA with Wonderful Kernel."
                 } else {
-                    "==> Flash failed (exit ${outcome.exitCode})."
+                    "==> Flash succeeded (exit 0). Reboot to load the new kernel."
                 }
+            } else {
+                "==> Flash failed (exit ${outcome.exitCode})."
+            }
+            _state.update { cur ->
                 cur.copy(
                     busy = false,
                     flashState = cur.flashState.copy(
-                        stage = if (outcome.success) FlashStage.SUCCESS else FlashStage.FAILED,
-                        logs = cur.flashState.logs + finalLine,
+                        stage = if (finalOk) FlashStage.SUCCESS else FlashStage.FAILED,
+                        logs = cur.flashState.logs + postLogs + finalLine,
                     ),
                 )
             }
         }
     }
 
-    fun backupBootPartitions() {
+    fun backupBootPartitions(targetSlot: FlashTargetSlot = FlashTargetSlot.ACTIVE) {
         viewModelScope.launch {
-            val prevInspect = _state.value.flashState.inspect
+            val prevFlash = _state.value.flashState
+            val prevInspect = prevFlash.inspect
             _state.update {
                 it.copy(
                     busy = true,
-                    flashState = FlashSessionState(
+                    flashState = prevFlash.copy(
                         stage = FlashStage.BACKING_UP,
-                        inspect = prevInspect,
+                        targetSlot = targetSlot,
                         logs = listOf("==> Starting boot partition backup..."),
                     ),
                 )
             }
-            val res = KernelFlasher.backupBootPartitions { line ->
+            val res = KernelFlasher.backupBootPartitions(targetSlot) { line ->
                 _state.update { cur ->
                     cur.copy(flashState = cur.flashState.copy(logs = cur.flashState.logs + line))
                 }

@@ -3,7 +3,7 @@
   <h1>Wonderful Kernel Manager</h1>
   <p>Android kernel manager, hardware telemetry viewer, and AnyKernel3 flasher written in Kotlin and Jetpack Compose.</p>
   <p>
-    <a href="https://github.com/wonderful-mobile/wonderful_manager/releases"><img src="https://img.shields.io/badge/version-1.0.0--alpha.2-orange" alt="Version 1.0.0-alpha.2" /></a>
+    <a href="https://github.com/wonderful-mobile/wonderful_manager/releases"><img src="https://img.shields.io/badge/version-1.0.0--alpha.3-orange" alt="Version 1.0.0-alpha.3" /></a>
     <img src="https://img.shields.io/badge/Android-10%2B%20(API%2029%2B)-3DDC84" alt="Android 10+" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License GPL-3.0" /></a>
   </p>
@@ -44,7 +44,7 @@ Built primarily for **Wonderful Kernel** on Google Pixel 9 series (`zumapro` / T
 | Voltage margins & live ASV/ECT FV tables | Supercall / Exynos `percent_margin` | Hidden when unsupported | — |
 | Kernel identity & P-256 signature verification | Root-only supercall (`docs/BUILD_INFO.md`) | Standard `uname` / `/proc/version` | Standard `uname` |
 | Pixel boot-only pKVM (`nVHE`) toggle | Bundled `magiskboot` (Tensor) | Hidden | — |
-| AnyKernel3 `.zip` flasher & Apply on Boot | Full | Full | — |
+| AnyKernel3 `.zip` flasher (Active & Inactive A/B After-OTA slot) & Apply on Boot | Full | Full | — |
 | Device, battery health, UFS wear & live monitor | Full | Full | Basic Android APIs |
 
 ## Key Capabilities
