@@ -36,7 +36,7 @@ data class KernelManifestInfo(
 
 object UpdateChecker {
     private const val MANAGER_RELEASES_API =
-        "https://api.github.com/repos/blueskychan-dev/wonderful_manager/releases?per_page=5"
+        "https://api.github.com/repos/wonderful-mobile/wonderful_manager/releases?per_page=5"
 
     suspend fun checkManagerUpdates(): Result<AppReleaseInfo?> = withContext(Dispatchers.IO) {
         runCatching {
@@ -60,7 +60,7 @@ object UpdateChecker {
             val name = latest.optString("name", tag).ifBlank { tag }
             val published = latest.optString("published_at", "").substringBefore('T')
             val notes = latest.optString("body", "").trim()
-            val htmlUrl = latest.optString("html_url", "https://github.com/blueskychan-dev/wonderful_manager/releases")
+            val htmlUrl = latest.optString("html_url", "https://github.com/wonderful-mobile/wonderful_manager/releases")
             val prerelease = latest.optBoolean("prerelease", false)
             var apkUrl: String? = null
             latest.optJSONArray("assets")?.let { assets ->

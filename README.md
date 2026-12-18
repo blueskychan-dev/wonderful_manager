@@ -3,7 +3,7 @@
   <h1>Wonderful Kernel Manager</h1>
   <p>Android kernel manager, hardware telemetry viewer, and AnyKernel3 flasher written in Kotlin and Jetpack Compose.</p>
   <p>
-    <a href="https://github.com/blueskychan-dev/wonderful_manager/releases"><img src="https://img.shields.io/badge/version-1.0.0--alpha.2-orange" alt="Version 1.0.0-alpha.2" /></a>
+    <a href="https://github.com/wonderful-mobile/wonderful_manager/releases"><img src="https://img.shields.io/badge/version-1.0.0--alpha.2-orange" alt="Version 1.0.0-alpha.2" /></a>
     <img src="https://img.shields.io/badge/Android-10%2B%20(API%2029%2B)-3DDC84" alt="Android 10+" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License GPL-3.0" /></a>
   </p>
@@ -76,7 +76,7 @@ To rebuild the native `libwonderful_ctl.so` helper, see [native/](native/).
 Created and maintained by **[Phapoom Saksri (@blueskychan-dev)](https://github.com/blueskychan-dev)**.
 
 Related kernel repositories:
-- [blueskychan-dev/wonderful_pixel_experiment](https://github.com/blueskychan-dev/wonderful_pixel_experiment) — Wonderful Kernel for Pixel 9 series (`zumapro`)
+- [wonderful-mobile/android_kernel_google_zumapro](https://github.com/wonderful-mobile/android_kernel_google_zumapro) — Wonderful Kernel for Pixel 9 series (`zumapro`)
 
 Upstream projects and contributors whose work this app integrates with or builds upon:
 - **[Sultan Alsawaf (kerneltoast)](https://github.com/kerneltoast/android_kernel_google_tensynos)** — Tensynos kernel optimizations and CASS scheduler

@@ -251,15 +251,15 @@ fun AboutDialog(onDismiss: () -> Unit) {
                     )
                     SourceRepoRow(
                         title = "Wonderful Kernel Manager",
-                        repoPath = "blueskychan-dev/wonderful_manager",
+                        repoPath = "wonderful-mobile/wonderful_manager",
                         iconPainter = painterResource(id = R.drawable.ic_github),
-                        onClick = { openUrl(context, "https://github.com/blueskychan-dev/wonderful_manager") },
+                        onClick = { openUrl(context, "https://github.com/wonderful-mobile/wonderful_manager") },
                     )
                     SourceRepoRow(
                         title = "Wonderful Pixel Kernel",
-                        repoPath = "blueskychan-dev/wonderful_pixel_experiment",
+                        repoPath = "wonderful-mobile/android_kernel_google_zumapro",
                         iconPainter = painterResource(id = R.drawable.ic_linux),
-                        onClick = { openUrl(context, "https://github.com/blueskychan-dev/wonderful_pixel_experiment") },
+                        onClick = { openUrl(context, "https://github.com/wonderful-mobile/android_kernel_google_zumapro") },
                     )
                 }
 
