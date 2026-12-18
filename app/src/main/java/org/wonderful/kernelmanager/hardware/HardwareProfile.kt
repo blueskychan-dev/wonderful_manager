@@ -78,6 +78,8 @@ data class GpuSpec(
     val hasAdrenoForceClk: Boolean = false,
     val hasAdrenoForceBus: Boolean = false,
     val hasAdrenoBusyPct: Boolean = false,
+    val hasAdrenoPwrlevel: Boolean = false,
+    val adrenoNumPwrlevels: Int = 0,
 )
 
 data class DisplayControlSpec(
@@ -111,6 +113,7 @@ data class MiscControlSpec(
     val hasUclamp: Boolean = false,
     val hasSchedAutogroup: Boolean = false,
     val hasSchedChildRunsFirst: Boolean = false,
+    val hasSchedBore: Boolean = false,
     val fsyncPath: String? = null,
     val hasPrintk: Boolean = false,
     val hasEntropyThresholds: Boolean = false,
@@ -463,6 +466,7 @@ object HardwareDetector {
                 "/proc/sys/kernel/sched_util_clamp_min",
                 "/proc/sys/kernel/sched_autogroup_enabled",
                 "/proc/sys/kernel/sched_child_runs_first",
+                "/proc/sys/kernel/sched_bore",
                 "/proc/sys/kernel/printk",
                 "/proc/sys/kernel/random/read_wakeup_threshold",
                 "/sys/kernel/dyn_fsync/Dyn_fsync_active",
@@ -498,6 +502,7 @@ object HardwareDetector {
             hasUclamp = "/proc/sys/kernel/sched_util_clamp_min" in existProbe,
             hasSchedAutogroup = "/proc/sys/kernel/sched_autogroup_enabled" in existProbe,
             hasSchedChildRunsFirst = "/proc/sys/kernel/sched_child_runs_first" in existProbe,
+            hasSchedBore = "/proc/sys/kernel/sched_bore" in existProbe,
             fsyncPath = when {
                 "/sys/kernel/dyn_fsync/Dyn_fsync_active" in existProbe -> "/sys/kernel/dyn_fsync/Dyn_fsync_active"
                 "/sys/module/sync/parameters/fsync_enabled" in existProbe -> "/sys/module/sync/parameters/fsync_enabled"
@@ -875,6 +880,8 @@ object HardwareDetector {
                 "$kgsl/adrenoboost",
                 "$kgsl/force_clk_on",
                 "$kgsl/force_bus_on",
+                "$kgsl/default_pwrlevel",
+                "$kgsl/num_pwrlevels",
             )
         )
         if ("$kgsl/devfreq/available_frequencies" in kgslProbe &&
@@ -886,6 +893,7 @@ object HardwareDetector {
                     "$kgsl/devfreq/available_frequencies",
                     "$kgsl/devfreq/available_governors",
                     "$kgsl/gpu_model",
+                    "$kgsl/num_pwrlevels",
                 )
             )
             val rawFreqs = files["$kgsl/devfreq/available_frequencies"]
@@ -920,6 +928,8 @@ object HardwareDetector {
                     hasAdrenoForceClk = "$kgsl/force_clk_on" in kgslProbe,
                     hasAdrenoForceBus = "$kgsl/force_bus_on" in kgslProbe,
                     hasAdrenoBusyPct = "$kgsl/gpu_busy_percentage" in kgslProbe,
+                    hasAdrenoPwrlevel = "$kgsl/default_pwrlevel" in kgslProbe,
+                    adrenoNumPwrlevels = files["$kgsl/num_pwrlevels"]?.trim()?.toIntOrNull() ?: freqsKhz.size,
                 )
             }
         }

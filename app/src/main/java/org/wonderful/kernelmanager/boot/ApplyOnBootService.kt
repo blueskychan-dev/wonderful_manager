@@ -16,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.wonderful.kernelmanager.R
 import org.wonderful.kernelmanager.data.KernelRepository
+import org.wonderful.kernelmanager.data.ScriptModuleStore
 import org.wonderful.kernelmanager.data.SettingsStore
 import org.wonderful.kernelmanager.root.RootShell
 import org.wonderful.kernelmanager.root.WonderfulCtl
@@ -100,7 +101,16 @@ class ApplyOnBootService : Service() {
             }
         }
 
-        notifyDone("Applied $applied saved kernel settings$uvStatus.")
+        val scriptStore = ScriptModuleStore(this)
+        val bootModules = scriptStore.listModules().filter { it.enabledOnBoot }
+        var scriptRan = 0
+        for (mod in bootModules) {
+            val (ok, _) = scriptStore.executeModule(this, mod)
+            if (ok) scriptRan++
+        }
+        val scriptSuffix = if (bootModules.isNotEmpty()) " · $scriptRan/${bootModules.size} script module(s)" else ""
+
+        notifyDone("Applied $applied saved kernel settings$uvStatus$scriptSuffix.")
     }
 
     private fun ensureChannel() {

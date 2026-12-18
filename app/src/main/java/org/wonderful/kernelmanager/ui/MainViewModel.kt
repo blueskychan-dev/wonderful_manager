@@ -15,7 +15,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.wonderful.kernelmanager.data.AndroidDisplaySettings
+import org.wonderful.kernelmanager.data.AppProfileRule
+import org.wonderful.kernelmanager.data.AppProfileStore
 import org.wonderful.kernelmanager.data.FvTableInfo
+import org.wonderful.kernelmanager.data.InstalledAppEntry
 import org.wonderful.kernelmanager.data.KernelFlasher
 import org.wonderful.kernelmanager.data.KernelRepository
 import org.wonderful.kernelmanager.data.KernelZipInspect
@@ -26,6 +29,10 @@ import org.wonderful.kernelmanager.data.ProcessMonitor
 import org.wonderful.kernelmanager.data.ProcessMonitorSnapshot
 import org.wonderful.kernelmanager.data.ProfileImportPreview
 import org.wonderful.kernelmanager.data.ProfileTransfer
+import org.wonderful.kernelmanager.data.ScriptAuditor
+import org.wonderful.kernelmanager.data.ScriptModule
+import org.wonderful.kernelmanager.data.ScriptModuleStore
+import org.wonderful.kernelmanager.data.ScriptSourceType
 import org.wonderful.kernelmanager.data.SettingsStore
 import org.wonderful.kernelmanager.data.ThermalMode
 import org.wonderful.kernelmanager.data.TuningProfile
@@ -34,10 +41,13 @@ import org.wonderful.kernelmanager.hardware.DeviceIdentifiers
 import org.wonderful.kernelmanager.hardware.HardwareDetector
 import org.wonderful.kernelmanager.hardware.HardwareProfile
 import org.wonderful.kernelmanager.root.RootShell
+import org.wonderful.kernelmanager.service.AppProfileService
+import org.wonderful.kernelmanager.ui.screens.PendingScriptReview
 import org.wonderful.kernelmanager.ui.theme.ThemeColorSource
 import org.wonderful.kernelmanager.ui.theme.ThemeConfig
 import org.wonderful.kernelmanager.ui.theme.ThemeMode
 import org.wonderful.kernelmanager.ui.theme.ThemePresets
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 data class BootSettingsState(
@@ -100,11 +110,26 @@ data class MainUiState(
     val monitorSnapshot: ProcessMonitorSnapshot = ProcessMonitorSnapshot(),
     val monitorLoading: Boolean = false,
     val lastCleanedSummary: String? = null,
+    /** Audited Script Modules screen & state. */
+    val scriptModulesOpen: Boolean = false,
+    val scriptModules: List<ScriptModule> = emptyList(),
+    val pendingScriptReview: PendingScriptReview? = null,
+    /** Per-App Profiles screen & state. */
+    val appProfilesOpen: Boolean = false,
+    val appWatcherEnabled: Boolean = false,
+    val appDefaultProfile: TuningProfile = TuningProfile.BALANCED,
+    val appProfileRules: List<AppProfileRule> = emptyList(),
+    val installedApps: List<InstalledAppEntry> = emptyList(),
+    val appsLoading: Boolean = false,
+    /** Kernel & system logs viewer modal. */
+    val logViewerOpen: Boolean = false,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val appContext = app.applicationContext
     private val store = SettingsStore(appContext)
+    private val scriptStore = ScriptModuleStore(appContext)
+    private val appProfileStore = AppProfileStore(appContext)
     private val repo = KernelRepository(appContext, store)
     private val processMonitor = ProcessMonitor(appContext)
 
@@ -117,6 +142,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 seedColorArgb = store.themeSeedColor,
             ),
             idroidModeEnabled = store.idroidModeEnabled,
+            scriptModules = scriptStore.listModules(),
+            appWatcherEnabled = appProfileStore.watcherEnabled,
+            appDefaultProfile = appProfileStore.defaultProfile,
+            appProfileRules = appProfileStore.listRules(),
         )
     )
     val state: StateFlow<MainUiState> = _state.asStateFlow()
@@ -618,13 +647,257 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(message = "Could not read selected profile file") }
                 return@launch
             }
-            val parsed = ProfileTransfer.parseImportJson(raw, _state.value.profile)
+            val origin = "Local file: ${uri.lastPathSegment ?: uri}"
+            val parsed = ProfileTransfer.parseImportJson(raw, _state.value.profile, sourceOrigin = origin)
             parsed.onSuccess { preview ->
                 _state.update { it.copy(importPreview = preview) }
             }.onFailure { err ->
                 _state.update { it.copy(message = "Invalid profile: ${err.message}") }
             }
         }
+    }
+
+    fun inspectProfileImportUrl(rawUrl: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val fetched = ScriptAuditor.fetchRemoteText(rawUrl, maxBytes = 256 * 1024)
+            fetched.onSuccess { (normalizedUrl, text) ->
+                val parsed = ProfileTransfer.parseImportJson(
+                    raw = text,
+                    currentHw = _state.value.profile,
+                    sourceOrigin = "Remote URL: $normalizedUrl",
+                )
+                parsed.onSuccess { preview ->
+                    _state.update { it.copy(busy = false, importPreview = preview) }
+                }.onFailure { err ->
+                    _state.update { it.copy(busy = false, message = "Invalid remote profile: ${err.message}") }
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(busy = false, message = err.message ?: "Failed to fetch profile URL") }
+            }
+        }
+    }
+
+    // ---- Script Modules (Audited) ----
+
+    fun openScriptModules() {
+        _state.update {
+            it.copy(
+                scriptModulesOpen = true,
+                scriptModules = scriptStore.listModules(),
+            )
+        }
+    }
+
+    fun closeScriptModules() {
+        _state.update { it.copy(scriptModulesOpen = false, pendingScriptReview = null) }
+    }
+
+    fun requestScriptReview(review: PendingScriptReview) {
+        _state.update { it.copy(pendingScriptReview = review) }
+    }
+
+    fun dismissScriptReview() {
+        _state.update { it.copy(pendingScriptReview = null) }
+    }
+
+    fun importLocalScriptUri(uri: Uri) {
+        viewModelScope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                runCatching {
+                    appContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+            }
+            if (raw.isNullOrBlank()) {
+                _state.update { it.copy(message = "Could not read selected script file") }
+                return@launch
+            }
+            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "imported.sh"
+            val meta = ScriptAuditor.parseMetadata(raw)
+            val audit = ScriptAuditor.audit(raw)
+            val mod = ScriptModule(
+                id = UUID.randomUUID().toString(),
+                name = meta.name ?: fileName.removeSuffix(".sh"),
+                author = meta.author ?: "Local file",
+                version = meta.version ?: "1.0",
+                description = meta.description.orEmpty(),
+                sourceType = ScriptSourceType.LOCAL_FILE,
+                sourceLocation = "Local file: $fileName",
+                script = raw,
+                sha256 = audit.sha256,
+            )
+            _state.update {
+                it.copy(
+                    pendingScriptReview = PendingScriptReview(
+                        actionTitle = "Review imported script",
+                        confirmLabel = "Save module",
+                        module = mod,
+                        audit = audit,
+                        onConfirm = ::saveScriptModule,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun fetchRemoteScript(rawUrl: String, existingModuleId: String?) {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val fetched = ScriptAuditor.fetchRemoteText(rawUrl)
+            fetched.onSuccess { (normalizedUrl, text) ->
+                val existing = existingModuleId?.let { id -> scriptStore.listModules().find { it.id == id } }
+                val meta = ScriptAuditor.parseMetadata(text)
+                val audit = ScriptAuditor.audit(text)
+                if (existing != null && existing.sha256 == audit.sha256) {
+                    val synced = existing.copy(lastSyncedAt = ScriptModuleStore.utcTimestamp())
+                    val updated = scriptStore.upsert(synced)
+                    _state.update {
+                        it.copy(
+                            busy = false,
+                            scriptModules = updated,
+                            message = "${existing.name} is already up to date",
+                        )
+                    }
+                    return@onSuccess
+                }
+                val fileName = normalizedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "remote_script" }
+                val mod = ScriptModule(
+                    id = existing?.id ?: UUID.randomUUID().toString(),
+                    name = meta.name ?: existing?.name ?: fileName.removeSuffix(".sh"),
+                    author = meta.author ?: existing?.author ?: normalizedUrl.removePrefix("https://").substringBefore('/'),
+                    version = meta.version ?: existing?.version ?: "1.0",
+                    description = meta.description ?: existing?.description.orEmpty(),
+                    sourceType = ScriptSourceType.URL,
+                    sourceLocation = normalizedUrl,
+                    script = text,
+                    sha256 = audit.sha256,
+                    enabledOnBoot = existing?.enabledOnBoot ?: false,
+                    lastSyncedAt = ScriptModuleStore.utcTimestamp(),
+                )
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        pendingScriptReview = PendingScriptReview(
+                            actionTitle = if (existing == null) "Review remote script" else "Remote script changed — re-audit",
+                            confirmLabel = if (existing == null) "Save module" else "Approve update",
+                            module = mod,
+                            audit = audit,
+                            previousSha256 = existing?.sha256,
+                            onConfirm = ::saveScriptModule,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(busy = false, message = err.message ?: "Failed to fetch remote script") }
+            }
+        }
+    }
+
+    fun saveScriptModule(module: ScriptModule) {
+        val updated = scriptStore.upsert(module)
+        _state.update {
+            it.copy(
+                scriptModules = updated,
+                message = "Saved module '${module.name}'",
+            )
+        }
+    }
+
+    fun runScriptModule(module: ScriptModule) {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val (ok, output) = scriptStore.executeModule(appContext, module)
+            pollOnce()
+            _state.update {
+                it.copy(
+                    busy = false,
+                    scriptModules = scriptStore.listModules(),
+                    message = if (ok) "Ran '${module.name}': ${output.take(80)}" else "Failed '${module.name}': ${output.take(80)}",
+                )
+            }
+        }
+    }
+
+    fun toggleScriptModuleBoot(id: String, enabled: Boolean) {
+        val updated = scriptStore.setEnabledOnBoot(id, enabled)
+        _state.update {
+            it.copy(
+                scriptModules = updated,
+                message = if (enabled) "Module enabled on boot" else "Module disabled on boot",
+            )
+        }
+    }
+
+    fun deleteScriptModule(id: String) {
+        val updated = scriptStore.delete(id)
+        _state.update { it.copy(scriptModules = updated, message = "Removed script module") }
+    }
+
+    // ---- Per-App Profiles ----
+
+    fun openAppProfiles() {
+        _state.update {
+            it.copy(
+                appProfilesOpen = true,
+                appWatcherEnabled = appProfileStore.watcherEnabled,
+                appDefaultProfile = appProfileStore.defaultProfile,
+                appProfileRules = appProfileStore.listRules(),
+            )
+        }
+    }
+
+    fun closeAppProfiles() {
+        _state.update { it.copy(appProfilesOpen = false) }
+    }
+
+    fun toggleAppWatcher(enabled: Boolean) {
+        appProfileStore.watcherEnabled = enabled
+        AppProfileService.syncRunningState(appContext, enabled)
+        _state.update {
+            it.copy(
+                appWatcherEnabled = enabled,
+                message = if (enabled) "Per-app profile watcher started" else "Per-app profile watcher stopped",
+            )
+        }
+    }
+
+    fun setAppDefaultProfile(profile: TuningProfile) {
+        appProfileStore.defaultProfile = profile
+        _state.update { it.copy(appDefaultProfile = profile) }
+    }
+
+    fun loadInstalledApps() {
+        if (_state.value.installedApps.isNotEmpty() || _state.value.appsLoading) return
+        _state.update { it.copy(appsLoading = true) }
+        viewModelScope.launch {
+            val apps = appProfileStore.loadLaunchableApps()
+            _state.update { it.copy(installedApps = apps, appsLoading = false) }
+        }
+    }
+
+    fun saveAppProfileRule(rule: AppProfileRule) {
+        val updated = appProfileStore.upsertRule(rule)
+        _state.update {
+            it.copy(
+                appProfileRules = updated,
+                message = "Saved rule for ${rule.appLabel}",
+            )
+        }
+    }
+
+    fun deleteAppProfileRule(packageName: String) {
+        val updated = appProfileStore.deleteRule(packageName)
+        _state.update { it.copy(appProfileRules = updated, message = "Removed app rule") }
+    }
+
+    // ---- Kernel & System Logs ----
+
+    fun openLogViewer() {
+        _state.update { it.copy(logViewerOpen = true) }
+    }
+
+    fun closeLogViewer() {
+        _state.update { it.copy(logViewerOpen = false) }
     }
 
     fun confirmImportProfile(applyNow: Boolean) {

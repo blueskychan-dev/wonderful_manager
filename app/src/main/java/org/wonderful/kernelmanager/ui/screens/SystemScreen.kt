@@ -17,10 +17,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Palette
@@ -99,6 +103,10 @@ fun SystemScreen(
     onReboot: (String) -> Unit,
     onRequestExportProfile: () -> Unit,
     onRequestImportProfile: () -> Unit,
+    onRequestImportProfileUrl: () -> Unit = {},
+    onOpenScriptModules: () -> Unit = {},
+    onOpenAppProfiles: () -> Unit = {},
+    onOpenLogViewer: () -> Unit = {},
     onSetApplyOnBoot: (Boolean) -> Unit,
     onSetApplyVoltageOnBoot: (Boolean) -> Unit,
     onSetBootDelay: (Int) -> Unit,
@@ -244,6 +252,40 @@ fun SystemScreen(
                         shape = MaterialTheme.shapes.medium,
                     ) {
                         Text("Recovery")
+                    }
+                }
+            }
+        }
+
+        // 1b. Script Modules, Per-App Profiles & Kernel Logs
+        item(key = "tools_hub") {
+            val modCount = state.scriptModules.size
+            val ruleCount = state.appProfileRules.size
+            val watcherStr = if (state.appWatcherEnabled) "Watcher on" else "Watcher off"
+            ExpandableSectionCard(
+                title = "Modules, Per-App Rules & Logs",
+                subtitle = "$modCount script module(s) • $ruleCount app rule(s) ($watcherStr)",
+                icon = Icons.Rounded.Extension,
+                initiallyExpanded = true,
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(onClick = onOpenScriptModules) {
+                        Icon(Icons.Rounded.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Script Modules ($modCount)")
+                    }
+                    OutlinedButton(onClick = onOpenAppProfiles) {
+                        Icon(Icons.Rounded.Apps, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Per-App Profiles ($ruleCount)")
+                    }
+                    OutlinedButton(onClick = onOpenLogViewer) {
+                        Icon(Icons.AutoMirrored.Rounded.Article, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Kernel Logs")
                     }
                 }
             }
@@ -962,8 +1004,17 @@ fun SystemScreen(
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Import JSON")
+                        Text("Import File")
                     }
+                }
+                OutlinedButton(
+                    onClick = onRequestImportProfileUrl,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Import Shared Profile from URL / Git")
                 }
                 HorizontalDivider()
                 SwitchSettingRow(

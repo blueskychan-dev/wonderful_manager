@@ -3,7 +3,7 @@
   <h1>Wonderful Kernel Manager</h1>
   <p>Android kernel manager, hardware telemetry viewer, and AnyKernel3 flasher written in Kotlin and Jetpack Compose.</p>
   <p>
-    <a href="https://github.com/blueskychan-dev/wonderful_manager/releases"><img src="https://img.shields.io/badge/version-1.0.0--alpha.1-orange" alt="Version 1.0.0-alpha.1" /></a>
+    <a href="https://github.com/blueskychan-dev/wonderful_manager/releases"><img src="https://img.shields.io/badge/version-1.0.0--alpha.2-orange" alt="Version 1.0.0-alpha.2" /></a>
     <img src="https://img.shields.io/badge/Android-10%2B%20(API%2029%2B)-3DDC84" alt="Android 10+" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License GPL-3.0" /></a>
   </p>
@@ -34,11 +34,12 @@ Built primarily for **Wonderful Kernel** on Google Pixel 9 series (`zumapro` / T
 
 | Area | Wonderful Kernel (Tensor G4 / Exynos 9810) | Rooted Stock / Third-Party Kernel | Non-Rooted |
 | --- | --- | --- | --- |
-| CPU clusters, governors, `walt` / `schedutil` rate limits | Full | Full | Read-only (where readable) |
-| GPU clocks, governor & DVFS | Pixel Mali / Exynos Mali | Adreno KGSL (throttling, boost, force clk/bus) & generic devfreq | — |
+| CPU clusters, governors, `walt` / `schedutil` rate limits, `sched_bore` & Time-in-State | Full | Full | Read-only (where readable) |
+| GPU clocks, governor & DVFS | Pixel Mali / Exynos Mali | Adreno KGSL (throttling, boost, `default_pwrlevel`, force clk/bus) & generic devfreq | — |
 | SoC devfreq buses (MIF, DSU, INT, LLCC) | Full | Where exposed | — |
-| Quick profiles & `VM & emulation mode` (`iDroid` / KVM) | Full | Full | — |
-| Memory, ZRAM resize/algorithm, MGLRU, I/O, TCP BBR | Full | Full | Read-only |
+| Quick profiles, Per-App Profiles & Quick Settings tiles | Full | Full | — |
+| Audited Script Modules (Git/raw URL sync, `.sh`, raw text) & shared JSON profiles | Full | Full | Review only |
+| Memory, ZRAM resize/algorithm, MGLRU, I/O, TCP BBR, Wakeup Sources & Kernel Logs | Full | Full | Read-only |
 | Charging controls | Hardware bypass, wattage/voltage/stop limits | Writable stock `input_suspend`, `batt_slate_mode`, `charging_enabled`, `constant_charge_current_max` | Telemetry only |
 | Voltage margins & live ASV/ECT FV tables | Supercall / Exynos `percent_margin` | Hidden when unsupported | — |
 | Kernel identity & P-256 signature verification | Root-only supercall (`docs/BUILD_INFO.md`) | Standard `uname` / `/proc/version` | Standard `uname` |
@@ -50,6 +51,9 @@ Built primarily for **Wonderful Kernel** on Google Pixel 9 series (`zumapro` / T
 
 - **Low-overhead telemetry:** polls sysfs and `/proc` in a single persistent root shell session without per-node process forks.
 - **VM & emulation mode:** disables Android's phantom process killer, raises `vm.max_map_count` to `524288`, enables THP `madvise`, tunes `kvm.halt_poll_ns`, sets fast `500 us` `walt`/`schedutil` up-ramp, and raises Mali or Adreno KGSL GPU floors for `iDroid`, AVF/crosvm, and QEMU.
+- **Audited Script Modules & Shared Profiles:** load shell tweak scripts or shared JSON profiles from GitHub/GitLab/raw HTTPS URLs, local files, or raw text. A built-in static security auditor flags destructive disk commands, remote code execution, obfuscation, data access, SELinux/package tampering, and external boot hooks with line numbers, verifies SHA-256 on sync/boot, and always shows source and root warnings before execution.
+- **Per-App Profiles & Quick Settings tiles:** automatically switch profiles, `VM & emulation mode`, or bypass charging per foreground app (pausing while the screen is off), plus Quick Settings tiles for Bypass Charging, VM/iDroid Mode, and Profile cycling.
+- **Diagnostics & Updater:** live CPU Time-in-State & Deep Sleep breakdown with resettable timer, kernel Wakeup Sources monitor, tabbed `dmesg` / `pstore` / `logcat` viewer, and in-app GitHub Releases + SHA-256 verified JSON kernel manifest updater.
 - **Self-contained tooling:** bundles static PIE `libwonderful_ctl.so` (Linux 4.9+ compatible) and arm64 `magiskboot` for AnyKernel3 flashing and boot-only pKVM switching.
 - **Signed build metadata:** verifies maintainer ECDSA P-256 signatures from Wonderful Kernel's root-only `prctl` supercall; see [docs/BUILD_INFO.md](docs/BUILD_INFO.md) for the format and signing script.
 

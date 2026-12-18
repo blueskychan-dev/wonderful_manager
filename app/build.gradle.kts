@@ -13,8 +13,8 @@ android {
         minSdk = 29
         targetSdk = 34
         // Monotonic above legacy 20802 builds so existing installs upgrade in-place.
-        versionCode = 20900
-        versionName = "1.0.0-alpha.1"
+        versionCode = 20901
+        versionName = "1.0.0-alpha.2"
     }
 
     buildTypes {

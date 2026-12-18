@@ -1,5 +1,6 @@
 package org.wonderful.kernelmanager.ui.screens
 
+import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -110,6 +111,7 @@ fun OverviewScreen(
     onOpenTune: () -> Unit,
     onOpenPower: () -> Unit,
     onRequestFlashKernel: () -> Unit,
+    onFlashDownloadedZip: (Uri) -> Unit = {},
 ) {
     val hw = state.profile ?: return
     val snap = state.snapshot
@@ -130,6 +132,7 @@ fun OverviewScreen(
             hasRoot = state.hasRoot,
             onDismiss = { showUpdaterDialog = false },
             onOpenFlasher = onRequestFlashKernel,
+            onFlashDownloadedZip = onFlashDownloadedZip,
         )
     }
 

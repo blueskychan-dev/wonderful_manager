@@ -44,6 +44,7 @@ data class GpuLiveState(
     val adrenoBoost: Int? = null,
     val adrenoForceClk: Boolean? = null,
     val adrenoForceBus: Boolean? = null,
+    val adrenoDefaultPwrlevel: Int? = null,
 )
 
 data class OdpmRailPower(
@@ -197,6 +198,7 @@ data class SystemLiveState(
     val uclampMax: Int? = null,
     val schedAutogroup: Boolean? = null,
     val schedChildRunsFirst: Boolean? = null,
+    val schedBore: Boolean? = null,
     val exynosHotplug: Boolean? = null,
     val exynosCstate: Boolean? = null,
     val ksmRun: Int? = null,
@@ -364,6 +366,7 @@ class KernelRepository(
                 if (profile.gpu.hasAdrenoBoost) paths += "$g/adrenoboost"
                 if (profile.gpu.hasAdrenoForceClk) paths += "$g/force_clk_on"
                 if (profile.gpu.hasAdrenoForceBus) paths += "$g/force_bus_on"
+                if (profile.gpu.hasAdrenoPwrlevel) paths += "$g/default_pwrlevel"
             }
             GpuBackend.GENERIC_DEVFREQ -> {
                 val g = profile.gpu.basePath
@@ -481,6 +484,7 @@ class KernelRepository(
         }
         if (misc.hasSchedAutogroup) paths += "/proc/sys/kernel/sched_autogroup_enabled"
         if (misc.hasSchedChildRunsFirst) paths += "/proc/sys/kernel/sched_child_runs_first"
+        if (misc.hasSchedBore) paths += "/proc/sys/kernel/sched_bore"
         if (profile.hasExynosHotplug) paths += "/sys/power/cpuhotplug/enabled"
         if (profile.hasExynosCstate) paths += "/sys/power/cstate_control"
         if (misc.hasKsm) {
@@ -632,6 +636,7 @@ class KernelRepository(
                     adrenoBoost = data["$g/adrenoboost"]?.trim()?.toIntOrNull(),
                     adrenoForceClk = parseBool01(data["$g/force_clk_on"]),
                     adrenoForceBus = parseBool01(data["$g/force_bus_on"]),
+                    adrenoDefaultPwrlevel = data["$g/default_pwrlevel"]?.trim()?.toIntOrNull(),
                 )
             }
             GpuBackend.GENERIC_DEVFREQ -> {
@@ -758,6 +763,7 @@ class KernelRepository(
             uclampMax = data["/proc/sys/kernel/sched_util_clamp_max"]?.toIntOrNull(),
             schedAutogroup = parseBool01(data["/proc/sys/kernel/sched_autogroup_enabled"]),
             schedChildRunsFirst = parseBool01(data["/proc/sys/kernel/sched_child_runs_first"]),
+            schedBore = parseBool01(data["/proc/sys/kernel/sched_bore"]),
             exynosHotplug = parseBool01(data["/sys/power/cpuhotplug/enabled"]),
             exynosCstate = parseBool01(data["/sys/power/cstate_control"]),
             ksmRun = data["/sys/kernel/mm/ksm/run"]?.toIntOrNull(),

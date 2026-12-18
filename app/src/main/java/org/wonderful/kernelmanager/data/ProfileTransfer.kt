@@ -23,16 +23,25 @@ data class ProfileImportPreview(
     val sysfsTweaks: Map<String, String>,
     val voltageMargins: Map<String, Int>,
     val deviceMismatch: Boolean,
+    val sourceOrigin: String = "Local file",
+    val author: String? = null,
+    val notes: String? = null,
+    val warnings: List<String> = emptyList(),
 )
 
 object ProfileTransfer {
     private const val SCHEMA = "wonderful-manager-profile"
-    private const val FORMAT_VERSION = 1
+    private const val FORMAT_VERSION = 2
     private const val MIN_UV = -100000
     private const val MAX_UV = 50000
     private const val STEP_UV = 6250
 
-    fun exportToJson(store: SettingsStore, hw: HardwareProfile?): String {
+    fun exportToJson(
+        store: SettingsStore,
+        hw: HardwareProfile?,
+        author: String? = null,
+        notes: String? = null,
+    ): String {
         val root = JSONObject()
         val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
@@ -43,6 +52,8 @@ object ProfileTransfer {
         root.put("deviceModel", hw?.deviceModel ?: Build.MODEL)
         root.put("deviceCodename", hw?.deviceCodename ?: Build.DEVICE)
         root.put("socFamily", hw?.socFamily?.name ?: "GENERIC")
+        author?.trim()?.takeIf { it.isNotEmpty() }?.let { root.put("author", it) }
+        notes?.trim()?.takeIf { it.isNotEmpty() }?.let { root.put("notes", it) }
         root.put("activeProfile", store.activeProfile)
         root.put("applyOnBoot", store.applyOnBoot)
         root.put("applyVoltageOnBoot", store.applyVoltageOnBoot)
@@ -67,7 +78,11 @@ object ProfileTransfer {
         return root.toString(2)
     }
 
-    fun parseImportJson(raw: String, currentHw: HardwareProfile?): Result<ProfileImportPreview> = runCatching {
+    fun parseImportJson(
+        raw: String,
+        currentHw: HardwareProfile?,
+        sourceOrigin: String = "Local file",
+    ): Result<ProfileImportPreview> = runCatching {
         val root = JSONObject(raw)
         val schema = root.optString("schema")
         require(schema == SCHEMA) { "Unrecognized file format (expected $SCHEMA)" }
@@ -78,6 +93,8 @@ object ProfileTransfer {
         val srcCodename = root.optString("deviceCodename", "unknown")
         val srcSoc = root.optString("socFamily", "GENERIC")
         val exportedAt = root.optString("exportedAt", "")
+        val author = root.optString("author", "").trim().takeIf { it.isNotEmpty() }
+        val notes = root.optString("notes", "").trim().takeIf { it.isNotEmpty() }
         val activeProfile = root.optString("activeProfile", "Balanced")
         val applyOnBoot = root.optBoolean("applyOnBoot", false)
         val applyUvOnBoot = root.optBoolean("applyVoltageOnBoot", false)
@@ -89,6 +106,8 @@ object ProfileTransfer {
             -1
         }
 
+        val warnings = mutableListOf<String>()
+        var rejectedPaths = 0
         val sysfsMap = LinkedHashMap<String, String>()
         root.optJSONObject("sysfsTweaks")?.let { obj ->
             val keys = obj.keys()
@@ -97,10 +116,22 @@ object ProfileTransfer {
                 if (isAllowedSysfsPath(path)) {
                     val value = obj.optString(path, "").trim()
                     if (value.isNotEmpty() && value.length <= 128 && '\n' !in value) {
+                        if (path == "/sys/fs/selinux/enforce" && value == "0") {
+                            warnings += "Attempts to set SELinux to Permissive (/sys/fs/selinux/enforce=0)"
+                        } else if ("thermal" in path.lowercase() && value == "0") {
+                            warnings += "Modifies thermal throttling path: $path=$value"
+                        } else if ("bypass_charging" in path || "input_suspend" in path) {
+                            warnings += "Modifies charging state: $path=$value"
+                        }
                         sysfsMap[path] = value
                     }
+                } else {
+                    rejectedPaths++
                 }
             }
+        }
+        if (rejectedPaths > 0) {
+            warnings += "Blocked $rejectedPaths disallowed path(s) outside /sys/ and /proc/sys/"
         }
 
         val uvMap = LinkedHashMap<String, Int>()
@@ -120,6 +151,9 @@ object ProfileTransfer {
                 }
             }
         }
+        if (uvMap.isNotEmpty()) {
+            warnings += "Contains ${uvMap.size} voltage margin override(s) — verify stability on your silicon"
+        }
 
         val mismatch = currentHw != null &&
             (srcCodename != currentHw.deviceCodename || srcSoc != currentHw.socFamily.name)
@@ -138,6 +172,10 @@ object ProfileTransfer {
             sysfsTweaks = sysfsMap,
             voltageMargins = uvMap,
             deviceMismatch = mismatch,
+            sourceOrigin = sourceOrigin,
+            author = author,
+            notes = notes,
+            warnings = warnings,
         )
     }
 

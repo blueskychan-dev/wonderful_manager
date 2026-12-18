@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.DeviceThermostat
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.HealthAndSafety
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
@@ -29,9 +30,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,8 +43,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import org.wonderful.kernelmanager.data.SystemDiagnostics
+import org.wonderful.kernelmanager.data.WakeupSourceEntry
 import org.wonderful.kernelmanager.ui.MainUiState
 import org.wonderful.kernelmanager.ui.components.ChipSelector
+import org.wonderful.kernelmanager.ui.components.ExpandableSectionCard
 import org.wonderful.kernelmanager.ui.components.InfoKeyValueRow
 import org.wonderful.kernelmanager.ui.components.InfoTipButton
 import org.wonderful.kernelmanager.ui.components.SectionHeader
@@ -761,6 +769,78 @@ fun PowerScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Wakeup Sources / Wakelock Monitor
+        if (state.hasRoot) {
+            item(key = "wakeup_sources") {
+                val scope = rememberCoroutineScope()
+                var wakeups by remember { mutableStateOf<List<WakeupSourceEntry>>(emptyList()) }
+                var wakeLoading by remember { mutableStateOf(false) }
+                LaunchedEffect(state.hasRoot) {
+                    wakeLoading = true
+                    wakeups = runCatching { SystemDiagnostics.readWakeupSources(limit = 20) }.getOrDefault(emptyList())
+                    wakeLoading = false
+                }
+                val topName = wakeups.firstOrNull()?.let {
+                    "${it.name} (${SystemDiagnostics.formatDurationMs(it.totalTimeMs)})"
+                } ?: "Inspect kernel wakeup sources"
+                ExpandableSectionCard(
+                    title = "Wakeup Sources & Wakelocks",
+                    subtitle = topName,
+                    icon = Icons.Rounded.NotificationsActive,
+                ) {
+                    OutlinedButton(
+                        enabled = !wakeLoading,
+                        onClick = {
+                            wakeLoading = true
+                            scope.launch {
+                                wakeups = runCatching { SystemDiagnostics.readWakeupSources(limit = 20) }.getOrDefault(emptyList())
+                                wakeLoading = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (wakeLoading) "Reading wakeup sources..." else "Refresh wakeup sources")
+                    }
+                    if (wakeups.isEmpty() && !wakeLoading) {
+                        Text(
+                            text = "No active kernel wakeup sources reported.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        for (w in wakeups) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = w.name + if (w.activeNow) " • active" else "",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = if (w.activeNow) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "events ${w.activeCount} · wakeups ${w.wakeupCount}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Text(
+                                    text = SystemDiagnostics.formatDurationMs(w.totalTimeMs),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            HorizontalDivider()
                         }
                     }
                 }

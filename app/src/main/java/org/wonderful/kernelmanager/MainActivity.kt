@@ -25,14 +25,24 @@ import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
@@ -91,15 +101,19 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.wonderful.kernelmanager.data.ProfileImportPreview
+import org.wonderful.kernelmanager.data.ScriptAuditor
 import org.wonderful.kernelmanager.ui.FlashStage
 import org.wonderful.kernelmanager.ui.MainViewModel
 import org.wonderful.kernelmanager.ui.components.InfoKeyValueRow
 import org.wonderful.kernelmanager.ui.screens.AboutDialog
+import org.wonderful.kernelmanager.ui.screens.AppProfilesScreen
 import org.wonderful.kernelmanager.ui.screens.DeviceScreen
 import org.wonderful.kernelmanager.ui.screens.KernelFlasherDialog
+import org.wonderful.kernelmanager.ui.screens.LogViewerScreen
 import org.wonderful.kernelmanager.ui.screens.MonitorScreen
 import org.wonderful.kernelmanager.ui.screens.OverviewScreen
 import org.wonderful.kernelmanager.ui.screens.PowerScreen
+import org.wonderful.kernelmanager.ui.screens.ScriptModulesScreen
 import org.wonderful.kernelmanager.ui.screens.SystemScreen
 import org.wonderful.kernelmanager.ui.screens.ThemeDialog
 import org.wonderful.kernelmanager.ui.screens.TuneScreen
@@ -134,6 +148,7 @@ private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.u
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showAbout by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
+    var showProfileUrlDialog by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -145,6 +160,12 @@ private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.u
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) vm.inspectProfileImportUri(uri)
+    }
+
+    val localScriptLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) vm.importLocalScriptUri(uri)
     }
 
     val flashZipLauncher = rememberLauncherForActivityResult(
@@ -159,6 +180,9 @@ private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.u
     }
     val launchImport = {
         importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+    }
+    val launchLocalScript = {
+        localScriptLauncher.launch(arrayOf("text/plain", "application/x-sh", "*/*"))
     }
     val launchFlashPicker = {
         flashZipLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
@@ -214,6 +238,16 @@ private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.u
         )
     }
 
+    if (showProfileUrlDialog) {
+        ProfileUrlImportDialog(
+            onFetch = { url ->
+                showProfileUrlDialog = false
+                vm.inspectProfileImportUrl(url)
+            },
+            onDismiss = { showProfileUrlDialog = false },
+        )
+    }
+
     state.importPreview?.let { preview ->
         ProfileImportDialog(
             preview = preview,
@@ -222,6 +256,54 @@ private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.u
             onSaveOnly = { vm.confirmImportProfile(applyNow = false) },
             onDismiss = vm::dismissImportPreview,
         )
+    }
+
+    if (state.scriptModulesOpen) {
+        BackHandler(onBack = vm::closeScriptModules)
+        ScriptModulesScreen(
+            modules = state.scriptModules,
+            hasRoot = state.hasRoot,
+            busy = state.busy,
+            onClose = vm::closeScriptModules,
+            onPickLocalScript = launchLocalScript,
+            onFetchRemoteScript = vm::fetchRemoteScript,
+            onSaveModule = vm::saveScriptModule,
+            onRunModule = vm::runScriptModule,
+            onToggleBoot = vm::toggleScriptModuleBoot,
+            onDeleteModule = vm::deleteScriptModule,
+            pendingReview = state.pendingScriptReview,
+            onDismissReview = vm::dismissScriptReview,
+            onRequestReview = vm::requestScriptReview,
+        )
+        return
+    }
+
+    if (state.appProfilesOpen) {
+        BackHandler(onBack = vm::closeAppProfiles)
+        AppProfilesScreen(
+            watcherEnabled = state.appWatcherEnabled,
+            defaultProfile = state.appDefaultProfile,
+            rules = state.appProfileRules,
+            installedApps = state.installedApps,
+            appsLoading = state.appsLoading,
+            hasRoot = state.hasRoot,
+            onClose = vm::closeAppProfiles,
+            onToggleWatcher = vm::toggleAppWatcher,
+            onSetDefaultProfile = vm::setAppDefaultProfile,
+            onRequestLoadApps = vm::loadInstalledApps,
+            onSaveRule = vm::saveAppProfileRule,
+            onDeleteRule = vm::deleteAppProfileRule,
+        )
+        return
+    }
+
+    if (state.logViewerOpen) {
+        BackHandler(onBack = vm::closeLogViewer)
+        LogViewerScreen(
+            onClose = vm::closeLogViewer,
+            onCopied = vm::showToast,
+        )
+        return
     }
 
     if (state.monitorOpen) {
@@ -292,15 +374,36 @@ private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.u
                             onDismissRequest = { overflowOpen = false },
                         ) {
                             DropdownMenuItem(
+                                text = { Text("Script modules") },
+                                leadingIcon = { Icon(Icons.Rounded.Extension, contentDescription = null) },
+                                onClick = { overflowOpen = false; vm.openScriptModules() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Per-app profiles") },
+                                leadingIcon = { Icon(Icons.Rounded.Apps, contentDescription = null) },
+                                onClick = { overflowOpen = false; vm.openAppProfiles() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Kernel logs") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Article, contentDescription = null) },
+                                onClick = { overflowOpen = false; vm.openLogViewer() },
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
                                 text = { Text("Theme & colors") },
                                 leadingIcon = { Icon(Icons.Rounded.Palette, contentDescription = null) },
                                 onClick = { overflowOpen = false; showThemeDialog = true },
                             )
                             HorizontalDivider()
                             DropdownMenuItem(
-                                text = { Text("Import profile") },
+                                text = { Text("Import profile (file)") },
                                 leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
                                 onClick = { overflowOpen = false; launchImport() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Import profile (URL)") },
+                                leadingIcon = { Icon(Icons.Rounded.CloudDownload, contentDescription = null) },
+                                onClick = { overflowOpen = false; showProfileUrlDialog = true },
                             )
                             DropdownMenuItem(
                                 text = { Text("Export profile") },
@@ -366,6 +469,7 @@ private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.u
                         onOpenTune = { selectedTab = 2 },
                         onOpenPower = { selectedTab = 3 },
                         onRequestFlashKernel = launchFlashPicker,
+                        onFlashDownloadedZip = vm::inspectKernelZipUri,
                     )
                     1 -> DeviceScreen(
                         state = state,
@@ -404,6 +508,10 @@ private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.u
                         onReboot = vm::rebootDevice,
                         onRequestExportProfile = launchExport,
                         onRequestImportProfile = launchImport,
+                        onRequestImportProfileUrl = { showProfileUrlDialog = true },
+                        onOpenScriptModules = vm::openScriptModules,
+                        onOpenAppProfiles = vm::openAppProfiles,
+                        onOpenLogViewer = vm::openLogViewer,
                         onSetApplyOnBoot = vm::setApplyOnBoot,
                         onSetApplyVoltageOnBoot = vm::setApplyVoltageOnBoot,
                         onSetBootDelay = vm::setBootDelay,
@@ -419,6 +527,53 @@ private fun WonderfulApp(vm: MainViewModel, state: org.wonderful.kernelmanager.u
 }
 
 @Composable
+private fun ProfileUrlImportDialog(
+    onFetch: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var url by remember { mutableStateOf("") }
+    var err by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.CloudDownload, contentDescription = null) },
+        title = { Text("Import shared profile from URL") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Paste an HTTPS raw JSON URL or GitHub file link. All sysfs paths are validated and shown with source & risk warnings before applying.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it; err = null },
+                    label = { Text("HTTPS profile URL") },
+                    placeholder = { Text("https://github.com/user/repo/blob/main/profile.json") },
+                    singleLine = true,
+                    isError = err != null,
+                    supportingText = err?.let { m -> { Text(m) } },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val norm = ScriptAuditor.normalizeRemoteUrl(url)
+                    if (norm.isSuccess) onFetch(url.trim()) else err = norm.exceptionOrNull()?.message ?: "Invalid HTTPS URL"
+                },
+            ) {
+                Text("Fetch & inspect")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
 private fun ProfileImportDialog(
     preview: ProfileImportPreview,
     hasRoot: Boolean,
@@ -426,23 +581,49 @@ private fun ProfileImportDialog(
     onSaveOnly: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var showPaths by remember(preview) { mutableStateOf(false) }
+    var acknowledged by remember(preview) { mutableStateOf(false) }
+    val requiresAck = preview.deviceMismatch || preview.warnings.isNotEmpty() || preview.sourceOrigin.startsWith("Remote URL")
+
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(
-                imageVector = Icons.Rounded.Download,
+                imageVector = if (preview.deviceMismatch || preview.warnings.isNotEmpty()) Icons.Rounded.WarningAmber else Icons.Rounded.Download,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = if (preview.deviceMismatch) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
         },
         title = {
             Text(
-                text = "Import Profile",
+                text = "Review Shared Profile",
                 style = MaterialTheme.typography.headlineSmall,
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Verify the source and every tweak below before applying root kernel parameters.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+
+                InfoKeyValueRow("Source", preview.sourceOrigin, monospace = true)
+                preview.author?.let { InfoKeyValueRow("Author", it) }
+                preview.notes?.let { InfoKeyValueRow("Notes", it) }
                 InfoKeyValueRow("Source device", "${preview.sourceDeviceModel} (${preview.sourceCodename})")
                 InfoKeyValueRow("SoC family", preview.sourceSocFamily)
                 InfoKeyValueRow("Active preset", preview.activeProfile)
@@ -483,19 +664,68 @@ private fun ProfileImportDialog(
                         }
                     }
                 }
+
+                for (w in preview.warnings) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Warning: $w",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(8.dp),
+                        )
+                    }
+                }
+
+                if (preview.sysfsTweaks.isNotEmpty()) {
+                    TextButton(onClick = { showPaths = !showPaths }) {
+                        Text(if (showPaths) "Hide sysfs writes" else "Inspect ${preview.sysfsTweaks.size} sysfs writes")
+                    }
+                    if (showPaths) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            val summary = preview.sysfsTweaks.entries.joinToString("\n") { (k, v) -> "$k = $v" }
+                            Text(
+                                text = summary,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(8.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (requiresAck) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
+                        Text(
+                            text = "I verified the profile source and understand what tweaks will be applied",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             if (hasRoot) {
-                Button(onClick = onSaveAndApply) { Text("Save & Apply") }
+                Button(enabled = !requiresAck || acknowledged, onClick = onSaveAndApply) { Text("Save & Apply") }
             } else {
-                Button(onClick = onSaveOnly) { Text("Save Only") }
+                Button(enabled = !requiresAck || acknowledged, onClick = onSaveOnly) { Text("Save Only") }
             }
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (hasRoot) {
-                    TextButton(onClick = onSaveOnly) { Text("Save Only") }
+                    TextButton(enabled = !requiresAck || acknowledged, onClick = onSaveOnly) { Text("Save Only") }
                 }
                 TextButton(onClick = onDismiss) { Text("Cancel") }
             }

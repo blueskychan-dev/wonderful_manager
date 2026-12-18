@@ -66,6 +66,10 @@ class SettingsStore(context: Context) {
         get() = prefs.getInt(KEY_THEME_SEED_COLOR, 0xFF0061A4.toInt())
         set(value) = prefs.edit().putInt(KEY_THEME_SEED_COLOR, value).apply()
 
+    var kernelManifestUrl: String
+        get() = prefs.getString(KEY_KERNEL_MANIFEST_URL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_KERNEL_MANIFEST_URL, value.trim()).apply()
+
     fun saveSysfsTweak(path: String, value: String) {
         prefs.edit().putString("$PREFIX_SYSFS$path", value).apply()
     }
@@ -139,5 +143,6 @@ class SettingsStore(context: Context) {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_THEME_COLOR_SOURCE = "theme_color_source"
         private const val KEY_THEME_SEED_COLOR = "theme_seed_color"
+        private const val KEY_KERNEL_MANIFEST_URL = "kernel_manifest_url"
     }
 }

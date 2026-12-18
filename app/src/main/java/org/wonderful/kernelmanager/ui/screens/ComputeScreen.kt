@@ -1,6 +1,7 @@
 package org.wonderful.kernelmanager.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,6 +17,7 @@ import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Speed
@@ -27,18 +29,26 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import org.wonderful.kernelmanager.data.CpuTimeInStateSnapshot
+import org.wonderful.kernelmanager.data.SystemDiagnostics
 import org.wonderful.kernelmanager.data.ThermalMode
 import org.wonderful.kernelmanager.data.TuningProfile
 import org.wonderful.kernelmanager.hardware.GpuBackend
@@ -318,7 +328,7 @@ fun ComputeScreen(
 
         val misc = hw.miscControl
         val hasSchedCard = hw.hasPowerEfficientWq || misc.hasUclamp || misc.hasSchedAutogroup ||
-            misc.hasSchedChildRunsFirst || hw.hasExynosHotplug || hw.hasExynosCstate
+            misc.hasSchedChildRunsFirst || misc.hasSchedBore || hw.hasExynosHotplug || hw.hasExynosCstate
         if (hasSchedCard) {
             item(key = "sched_hdr") {
                 SectionHeader(
@@ -396,6 +406,17 @@ fun ComputeScreen(
                             enabled = state.hasRoot,
                             onCheckedChange = {
                                 onApplySysfs("/proc/sys/kernel/sched_child_runs_first", if (it) "1" else "0", "child_runs_first")
+                            },
+                        )
+                    }
+                    if (misc.hasSchedBore && sys?.schedBore != null) {
+                        SwitchSettingRow(
+                            title = "BORE CPU scheduler",
+                            subtitle = "Burst-Oriented Response Enhancer prioritizes short interactive tasks",
+                            checked = sys.schedBore,
+                            enabled = state.hasRoot,
+                            onCheckedChange = {
+                                onApplySysfs("/proc/sys/kernel/sched_bore", if (it) "1" else "0", "BORE scheduler")
                             },
                         )
                     }
@@ -662,6 +683,21 @@ fun ComputeScreen(
                         )
                     }
 
+                    if (hw.gpu.hasAdrenoPwrlevel && gpu?.adrenoDefaultPwrlevel != null && hw.gpu.adrenoNumPwrlevels > 0) {
+                        val maxLvl = (hw.gpu.adrenoNumPwrlevels - 1).coerceAtLeast(0)
+                        val opts = (0..maxLvl).map { it.toString() }
+                        ChipSelector(
+                            label = "Adreno default power level (0 = highest)",
+                            selected = gpu.adrenoDefaultPwrlevel.toString(),
+                            options = opts,
+                            enabled = state.hasRoot,
+                            showCurrentValue = true,
+                            onSelected = {
+                                onApplySysfs("${hw.gpu.basePath}/default_pwrlevel", it, "Adreno default pwrlevel")
+                            },
+                        )
+                    }
+
                     if (hw.gpu.hasAdrenoForceBus && gpu?.adrenoForceBus != null) {
                         SwitchSettingRow(
                             title = "Keep GPU memory bus awake",
@@ -676,6 +712,121 @@ fun ComputeScreen(
                                 )
                             },
                         )
+                    }
+                }
+            }
+        }
+
+        // CPU Time-in-State & Deep Sleep (CpuSpy)
+        if (hw.clusters.isNotEmpty()) {
+            item(key = "cpu_tis") {
+                val scope = rememberCoroutineScope()
+                var tisRaw by remember { mutableStateOf<CpuTimeInStateSnapshot?>(null) }
+                var tisBase by remember { mutableStateOf<CpuTimeInStateSnapshot?>(null) }
+                LaunchedEffect(hw.clusters.size, state.hasRoot) {
+                    tisRaw = runCatching { SystemDiagnostics.readCpuTimeInState(hw) }.getOrNull()
+                }
+                val view = tisRaw?.subtract(tisBase)
+                val sleepPct = view?.let {
+                    if (it.totalElapsedMs > 0L) ((it.deepSleepMs * 100f) / it.totalElapsedMs).roundToInt() else 0
+                }
+                ExpandableSectionCard(
+                    title = "CPU Time in State & Deep Sleep",
+                    subtitle = if (view != null) {
+                        "Deep sleep ${SystemDiagnostics.formatDurationMs(view.deepSleepMs)} ($sleepPct%)"
+                    } else {
+                        "Tap to inspect frequency residency"
+                    },
+                    icon = Icons.Rounded.History,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    tisRaw = runCatching { SystemDiagnostics.readCpuTimeInState(hw) }.getOrNull()
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Refresh")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val fresh = runCatching { SystemDiagnostics.readCpuTimeInState(hw) }.getOrNull()
+                                    tisRaw = fresh
+                                    tisBase = fresh
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Reset timer")
+                        }
+                    }
+                    if (view != null) {
+                        val total = view.totalElapsedMs.coerceAtLeast(1L)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Deep sleep", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "${SystemDiagnostics.formatDurationMs(view.deepSleepMs)} ($sleepPct%)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { (view.deepSleepMs.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        for (cl in view.clusters) {
+                            HorizontalDivider()
+                            Text(
+                                text = cl.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            val activeTotal = cl.totalActiveMs.coerceAtLeast(1L)
+                            val nonZero = cl.states.filter { it.second > 0L }.sortedByDescending { it.second }.take(8)
+                            if (nonZero.isEmpty()) {
+                                Text(
+                                    text = "No transitions recorded since reset.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                for ((freqKhz, durMs) in nonZero) {
+                                    val pct = ((durMs * 100f) / activeTotal).roundToInt()
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = formatKhz(freqKhz),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = FontFamily.Monospace,
+                                            )
+                                            Text(
+                                                text = "${SystemDiagnostics.formatDurationMs(durMs)} ($pct%)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        LinearProgressIndicator(
+                                            progress = { (durMs.toFloat() / activeTotal.toFloat()).coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
