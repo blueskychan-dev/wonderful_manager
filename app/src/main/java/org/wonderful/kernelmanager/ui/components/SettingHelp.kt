@@ -9,19 +9,19 @@ data class SettingTip(
 object SettingTips {
     val profiles = SettingTip(
         title = "Tuning Profiles",
-        description = "Applies a coordinated preset across CPU frequency floors/ceilings, schedutil ramp rates, Mali GPU DVFS, MIF/DSU bus floors, Pixel thermal throttling mode, workqueues, MGLRU, and BBRv3. Profiles do not touch voltage margins.",
-        caution = "Gaming & VM relaxes thermal-hal skin throttling and raises CPU/GPU/MIF/DSU floors, increasing heat and battery drain during light usage.",
+        description = "Sets CPU/GPU clock bounds, schedutil rates, bus floors, thermal mode, and TCP congestion together. Voltage margins are not changed.",
+        caution = "Gaming & VM relaxes skin throttling and raises minimum clocks, increasing heat and battery use.",
     )
 
     val thermalControl = SettingTip(
-        title = "Thermal Throttling Control",
-        description = "Controls thermal throttling without ever leaving Pixel's thermal HAL offline (keeping Camera, Face Unlock, and Power HAL healthy). On Pixel, Relaxed enables Google's built-in game skin profile (disables 37–43°C CPU skin throttling while keeping 45°C SoC/GPU and charger limits), and Bypass Soft sets vendor.disable.thermalhal.control=1 to zero soft cooling caps. On Exynos, adjusts TMU/IPA passive control trips and sustainable power.",
-        caution = "Bypass Soft Throttling is intended for short benchmarks or use with an active phone cooler — the device will get hot under sustained load. Hardware 115°C emergency trips are never disabled, and thermal mode always resets to Stock automatically on reboot.",
+        title = "Thermal Throttling",
+        description = "Adjusts thermal throttling while keeping Pixel's thermal HAL running (so Camera and Face Unlock stay working). Relaxed turns on the game skin profile; Bypass Soft zeroes soft cooling caps. On Exynos, adjusts TMU/IPA passive trips.",
+        caution = "Use Bypass Soft only for short benchmarks or with a cooler. Hardware emergency trips stay active, and mode resets to Stock on reboot.",
     )
 
     val kernelFeatures = SettingTip(
-        title = "Kernel Features & Root Stack",
-        description = "Shows detected root manager (KernelSU-Next, KernelSU, Magisk, APatch) and built-in kernel subsystems: SUSFS (kernel-level hiding), NoMount (mountless VFS redirection), Droidspaces (Linux containers), MGLRU, BBRv3, CASS scheduler, and GCC LTO.",
+        title = "Kernel Features",
+        description = "Lists root managers and kernel features actually detected on this device.",
     )
 
     val cpuClusters = SettingTip(
@@ -60,27 +60,27 @@ object SettingTips {
     )
 
     val bypassCharging = SettingTip(
-        title = "Hardware Bypass Charging",
-        description = "Votes 0 mA charging current on Google's charger votable so USB power runs the phone directly without charging the battery cell. Dramatically reduces battery heat and wear while gaming plugged in.",
-        caution = "Remember to disable this when you want your phone to actually charge. Leaving the battery parked at one level for many days can slightly drift fuel-gauge estimation until a normal charge cycle.",
+        title = "Bypass Charging",
+        description = "Sets charging current to 0 mA so USB power runs the phone directly without charging the battery. Lowers heat while plugged in.",
+        caution = "Turn off when you want to charge normally. Staying at one charge level for days can slightly drift battery percentage readings.",
     )
 
     val chargeStopLevel = SettingTip(
         title = "Charge Stop Level",
-        description = "Stops battery charging once the state of charge reaches the configured percentage (50–100%) and resumes 5% below it. Capping daily charging at 80–85% significantly slows lithium-ion capacity degradation.",
-        caution = "Requires Google charger sysfs support. Reset to 100% before long trips when you need full runtime.",
+        description = "Stops charging at the selected percentage (50–100%) and resumes 5% below it.",
+        caution = "Requires charger sysfs support. Set back to 100% when you need full capacity.",
     )
 
     val chargePowerLimit = SettingTip(
-        title = "Charging Speed / Wattage Limit",
-        description = "Caps battery charging current on both buck (MSC_FCC) and USB-PD PPS direct charge (DC_FCC) votables. Lowering charge speed (e.g. 10–15 W overnight) keeps the battery dramatically cooler and reduces cell aging.",
-        caution = "Setting a limit cannot exceed what your USB-PD/PPS charger or thermal daemon negotiates; 0 / Stock restores factory maximum speed (~37 W on Pixel 9 Pro XL).",
+        title = "Charging Speed Limit",
+        description = "Caps charging current on buck and USB-PD PPS direct charge. Lower wattage reduces heat and battery wear.",
+        caution = "Cannot exceed what the charger or thermal daemon allows. 0 restores stock speed.",
     )
 
     val chargeVoltageLimit = SettingTip(
-        title = "Max Charge Voltage Ceiling (mV)",
-        description = "Caps the battery cell float voltage (MSC_FV) below stock (~4450 mV). Charging to 4150–4250 mV drastically reduces high-voltage cathode stress.",
-        caution = "Setting voltage below 4000 mV will significantly reduce usable battery capacity until reset to Stock (0).",
+        title = "Max Charge Voltage (mV)",
+        description = "Caps the battery float voltage below stock (~4450 mV) to reduce wear.",
+        caution = "Below 4000 mV reduces usable capacity until reset to Stock (0).",
     )
 
     val batteryHealth = SettingTip(
@@ -107,8 +107,8 @@ object SettingTips {
 
     val mglru = SettingTip(
         title = "Multi-Gen LRU (MGLRU)",
-        description = "Google's modern page-reclaim framework that tracks memory generations more accurately than classic active/inactive LRU lists, cutting app reloads and kswapd stutter under heavy multitasking.",
-        caution = "Recommended ON (value 7). Disabling MGLRU reverts to legacy LRU reclaim which can increase UI jank under memory pressure.",
+        description = "Tracks memory page generations for reclaim, reducing app reloads and kswapd stutter under memory pressure.",
+        caution = "Recommended ON (7).",
     )
 
     val swappiness = SettingTip(

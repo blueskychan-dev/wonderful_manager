@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.AdminPanelSettings
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Sensors
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,6 +71,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.wonderful.kernelmanager.R
+import org.wonderful.kernelmanager.hardware.BuildSignatureStatus
 import org.wonderful.kernelmanager.hardware.DeviceIdentifiers
 import org.wonderful.kernelmanager.hardware.DeviceInfo
 import org.wonderful.kernelmanager.hardware.FeatureFlags
@@ -76,12 +80,14 @@ import org.wonderful.kernelmanager.hardware.RootMethod
 import org.wonderful.kernelmanager.ui.MainUiState
 import org.wonderful.kernelmanager.ui.components.ChannelBadge
 import org.wonderful.kernelmanager.ui.components.InfoKeyValueRow
+import org.wonderful.kernelmanager.ui.components.KernelFeaturesDialog
 import org.wonderful.kernelmanager.ui.components.SectionHeader
 import org.wonderful.kernelmanager.ui.components.StatusPill
 import org.wonderful.kernelmanager.ui.components.TonalCard
 import org.wonderful.kernelmanager.ui.components.VendorLogo
 import org.wonderful.kernelmanager.ui.components.formatKhz
 import org.wonderful.kernelmanager.ui.components.formatUptime
+import org.wonderful.kernelmanager.ui.components.openExternalUrl
 import org.wonderful.kernelmanager.ui.components.rootLabel
 import org.wonderful.kernelmanager.ui.components.rootMethodPainter
 
@@ -323,7 +329,7 @@ fun DeviceScreen(
 
         if (visible(DeviceCategory.KERNEL)) {
             item(key = "h-kbuild") { SectionHeader("Kernel build", icon = Icons.Rounded.DeveloperBoard) }
-            item(key = "c-kbuild") { KernelBuildCard(features) }
+            item(key = "c-kbuild") { KernelBuildCard(hw) }
 
             item(key = "h-root") { SectionHeader("Root", icon = Icons.Rounded.AdminPanelSettings) }
             item(key = "c-root") {
@@ -507,12 +513,18 @@ private fun DeviceHeaderCard(dev: DeviceInfo, onCopyReport: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KernelBuildCard(features: FeatureFlags) {
+private fun KernelBuildCard(hw: HardwareProfile) {
+    val features = hw.features
     val build = features.build
     val info = build.wonderfulBuild
+    val context = LocalContext.current
     var showRawVersion by remember { mutableStateOf(false) }
+    var showFeaturesDialog by remember { mutableStateOf(false) }
+
+    if (showFeaturesDialog) {
+        KernelFeaturesDialog(hw = hw, onDismiss = { showFeaturesDialog = false })
+    }
 
     TonalCard {
         Row(
@@ -541,7 +553,59 @@ private fun KernelBuildCard(features: FeatureFlags) {
         listOfNotNull(build.buildNumber, build.preemptModel).joinToString(" · ")
             .takeIf { it.isNotBlank() }
             ?.let { InfoKeyValueRow("Build / preempt", it, monospace = true) }
-        (info?.developer ?: build.builder)?.let { InfoKeyValueRow("Built by", it) }
+        val devName = info?.displayDeveloper ?: build.builder
+        val ghUrl = info?.githubUrl
+        if (devName != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (ghUrl != null) Modifier.clickable { openExternalUrl(context, ghUrl) } else Modifier),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Built by",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = devName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (ghUrl != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (info?.isSignedAndVerified == true) {
+                        Icon(
+                            imageVector = Icons.Rounded.Verified,
+                            contentDescription = "Verified signature",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    } else if (ghUrl != null) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = "Open GitHub profile",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
+        }
+        if (info != null) {
+            val sigText = when (info.signatureStatus) {
+                BuildSignatureStatus.VERIFIED -> "Verified"
+                BuildSignatureStatus.INVALID -> "Invalid"
+                BuildSignatureStatus.UNKNOWN_KEY -> "Unknown key"
+                BuildSignatureStatus.UNSIGNED -> "Unsigned"
+            }
+            InfoKeyValueRow("Signature", sigText, monospace = true)
+        }
         (info?.buildDate ?: build.buildDate)?.let { InfoKeyValueRow("Build date", it) }
         info?.commit?.let { InfoKeyValueRow("Commit", it, monospace = true) }
         (info?.variant ?: build.inferredVariant)?.let { InfoKeyValueRow("Variant", it, monospace = true) }
@@ -552,35 +616,19 @@ private fun KernelBuildCard(features: FeatureFlags) {
             InfoKeyValueRow(k.replace('_', ' ').replaceFirstChar { it.uppercase() }, v)
         }
 
-        val buildPills = buildList {
-            build.ltoMode?.let { if (!it.equals("Disabled", ignoreCase = true)) add(it) }
-            if (build.hasRelr) add("RELR")
-            if (build.hasExynosKvmEl2) add("EL2 KVM")
-            if (build.hasRamoops) add("pstore / ramoops")
-            if (features.virtualization.hasThp) add("THP")
-            if (build.hasHugetlb) add("HugeTLB")
-            if (build.hasKsm) add("KSM")
-            if (features.hasBbr) add("BBR")
-            if (features.hasMglru) add("MGLRU")
-            if (build.hasCassScheduler) add("CASS")
-        }
-        if (buildPills.isNotEmpty()) {
-            HorizontalDivider()
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (pill in buildPills) {
-                    StatusPill(label = pill, active = true)
-                }
+        HorizontalDivider()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilledTonalButton(onClick = { showFeaturesDialog = true }) {
+                Icon(Icons.Rounded.DeveloperBoard, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Features")
             }
-        }
-
-        info?.notes?.let {
-            Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        TextButton(onClick = { showRawVersion = !showRawVersion }) {
-            Text(if (showRawVersion) "Hide /proc/version" else "Show full /proc/version")
+            TextButton(onClick = { showRawVersion = !showRawVersion }) {
+                Text(if (showRawVersion) "Hide /proc/version" else "/proc/version")
+            }
         }
         if (showRawVersion) {
             CodeBlock(build.fullVersionString)

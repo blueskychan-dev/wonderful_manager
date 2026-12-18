@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Balance
@@ -24,7 +25,9 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -60,11 +63,16 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -79,12 +87,15 @@ import org.wonderful.kernelmanager.ui.components.AlertBannerCard
 import org.wonderful.kernelmanager.ui.components.ChannelBadge
 import org.wonderful.kernelmanager.ui.components.rootLabel
 import org.wonderful.kernelmanager.ui.components.InfoKeyValueRow
+import org.wonderful.kernelmanager.ui.components.KernelFeaturesDialog
+import org.wonderful.kernelmanager.ui.components.KernelUpdaterDialog
 import org.wonderful.kernelmanager.ui.components.SectionHeader
 import org.wonderful.kernelmanager.ui.components.SettingTips
 import org.wonderful.kernelmanager.ui.components.StatusPill
 import org.wonderful.kernelmanager.ui.components.TonalCard
 import org.wonderful.kernelmanager.ui.components.UsageSparklineCard
 import org.wonderful.kernelmanager.ui.components.formatKhz
+import org.wonderful.kernelmanager.ui.components.openExternalUrl
 import org.wonderful.kernelmanager.ui.components.rootMethodPainter
 import kotlin.math.abs
 
@@ -106,6 +117,21 @@ fun OverviewScreen(
     val build = features.build
     val dev = hw.deviceInfo
     val rootPainter = rootMethodPainter(features.rootMethod)
+    val context = LocalContext.current
+    var showFeaturesDialog by remember { mutableStateOf(false) }
+    var showUpdaterDialog by remember { mutableStateOf(false) }
+
+    if (showFeaturesDialog) {
+        KernelFeaturesDialog(hw = hw, onDismiss = { showFeaturesDialog = false })
+    }
+    if (showUpdaterDialog) {
+        KernelUpdaterDialog(
+            hw = hw,
+            hasRoot = state.hasRoot,
+            onDismiss = { showUpdaterDialog = false },
+            onOpenFlasher = onRequestFlashKernel,
+        )
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -172,7 +198,7 @@ fun OverviewScreen(
                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
                                             Icon(
-                                                imageVector = if (state.hasRoot) Icons.Rounded.Verified else Icons.Rounded.GppBad,
+                                                imageVector = if (state.hasRoot) Icons.Rounded.CheckCircle else Icons.Rounded.GppBad,
                                                 contentDescription = null,
                                                 tint = heroFg,
                                                 modifier = Modifier.size(13.dp),
@@ -186,19 +212,50 @@ fun OverviewScreen(
                                     }
                                 }
                             }
-                            val versionLine = listOfNotNull(
-                                (wb?.version ?: build.inferredVersion)?.let { if (it.first().isDigit()) "v$it" else it },
+                            val versionText = listOfNotNull(
+                                wb?.formattedVersion ?: build.inferredVersion?.let { if (it.first().isDigit()) "v$it" else it },
                                 build.buildNumber,
-                                (wb?.developer ?: build.builder)?.let { "by $it" },
                             ).joinToString(" · ")
-                            if (versionLine.isNotEmpty()) {
-                                Text(
-                                    text = versionLine,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = heroFg,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                            val devName = wb?.displayDeveloper ?: build.builder
+                            val ghUrl = wb?.githubUrl
+                            val isVerified = wb?.isSignedAndVerified == true
+                            if (versionText.isNotEmpty() || devName != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = if (ghUrl != null) {
+                                        Modifier.clickable { openExternalUrl(context, ghUrl) }
+                                    } else {
+                                        Modifier
+                                    },
+                                ) {
+                                    Text(
+                                        text = listOfNotNull(
+                                            versionText.takeIf { it.isNotEmpty() },
+                                            devName?.let { "by $it" },
+                                        ).joinToString(" · "),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = heroFg,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (isVerified) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Verified,
+                                            contentDescription = "Signed by ${wb?.verifiedMaintainer?.name}",
+                                            tint = heroFg,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    } else if (ghUrl != null) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                            contentDescription = "Open GitHub profile",
+                                            tint = heroFg.copy(alpha = 0.75f),
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                }
                             }
                             Text(
                                 text = build.release,
@@ -264,7 +321,6 @@ fun OverviewScreen(
                         }
                     }
 
-                    // Useful 1-tap action strip (fits cleanly on one row)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -283,28 +339,28 @@ fun OverviewScreen(
                             Text("Flash", maxLines = 1)
                         }
                         FilledTonalButton(
-                            onClick = onOpenMonitor,
+                            onClick = { showFeaturesDialog = true },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         ) {
                             Icon(
-                                Icons.Rounded.MonitorHeart,
+                                Icons.Rounded.DeveloperBoard,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Monitor", maxLines = 1)
+                            Text("Features", maxLines = 1)
                         }
                         OutlinedButton(
-                            onClick = onOpenDeviceInfo,
+                            onClick = { showUpdaterDialog = true },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         ) {
                             Icon(
-                                Icons.Rounded.PhoneAndroid,
+                                Icons.Rounded.CloudDownload,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Specs", maxLines = 1)
+                            Text("Update", maxLines = 1)
                         }
                     }
                 }
@@ -378,8 +434,8 @@ fun OverviewScreen(
             item {
                 AlertBannerCard(
                     icon = Icons.Rounded.GppBad,
-                    title = "Root access not granted",
-                    message = "Running in read-only mode. Device, battery, display, sensor, and memory telemetry remain available; grant root in KernelSU-Next or Magisk to unlock kernel tuning and flashing.",
+                    title = "Root not granted",
+                    message = "Read-only mode. Grant root in KernelSU-Next or Magisk to tune or flash.",
                     isError = true,
                 )
             }
@@ -389,53 +445,9 @@ fun OverviewScreen(
                 AlertBannerCard(
                     icon = Icons.Rounded.WarningAmber,
                     title = "Not running Wonderful Kernel",
-                    message = "Detected '${build.release}'. Standard Linux/Android tweaks still work with root, while Tensor ACPM voltage margins, ECT/SRAM FV tables, and PPS charging wattage limits require Wonderful Kernel.",
+                    message = "Running ${build.release}. Standard root tweaks work; Wonderful-specific voltage and charging controls are unavailable.",
                     isError = false,
                 )
-            }
-        }
-
-        // Root & Kernel Stack Badges (using authentic KSU-Next, Magisk, APatch, SUSFS icons!)
-        item {
-            SectionHeader(
-                title = "Root & kernel stack",
-                icon = Icons.Rounded.Security,
-                tip = SettingTips.kernelFeatures,
-            )
-        }
-        item {
-            TonalCard {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (features.rootMethod != RootMethod.NONE) {
-                        StatusPill(
-                            label = rootLabel(features),
-                            active = true,
-                            painter = rootPainter,
-                            icon = if (rootPainter == null) Icons.Rounded.AdminPanelSettings else null,
-                        )
-                    }
-                    if (features.hasSusfs) {
-                        StatusPill(
-                            label = "SUSFS ${features.susfsVersion.orEmpty()}".trim(),
-                            active = true,
-                            painter = painterResource(id = R.drawable.ic_susfs),
-                        )
-                    }
-                    if (features.hasNoMount) {
-                        StatusPill("NoMount ${features.noMountVersion.orEmpty()}".trim(), active = true, icon = Icons.Rounded.LayersClear)
-                    }
-                    if (features.droidspacesReady) StatusPill("Droidspaces", active = true, icon = Icons.Rounded.ViewInAr)
-                    if (features.hasMglru) StatusPill("MGLRU", active = true, icon = Icons.Rounded.Memory)
-                    if (features.hasBbr) StatusPill(if (build.hasTcpPlb) "BBRv3 + PLB" else "BBRv3", active = true, icon = Icons.Rounded.NetworkCheck)
-                    if (build.hasCassScheduler) StatusPill("CASS", active = true, icon = Icons.Rounded.Hub)
-                    if (build.hasGccLto) StatusPill("GCC LTO", active = true, icon = Icons.Rounded.Build)
-                    if (features.virtualization.hasKvmDevice) {
-                        StatusPill("KVM", active = true, painter = painterResource(id = R.drawable.ic_linux))
-                    }
-                }
             }
         }
 
