@@ -3,7 +3,7 @@
   <h1>Wonderful Kernel Manager</h1>
   <p>Android kernel manager, hardware telemetry viewer, and AnyKernel3 flasher written in Kotlin and Jetpack Compose.</p>
   <p>
-    <a href="https://github.com/wonderful-mobile/wonderful_manager/releases"><img src="https://img.shields.io/badge/version-1.0.0--alpha.3-orange" alt="Version 1.0.0-alpha.3" /></a>
+    <a href="https://github.com/wonderful-mobile/wonderful_manager/releases"><img src="https://img.shields.io/badge/version-1.0.0--alpha.4-orange" alt="Version 1.0.0-alpha.4" /></a>
     <img src="https://img.shields.io/badge/Android-10%2B%20(API%2029%2B)-3DDC84" alt="Android 10+" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License GPL-3.0" /></a>
   </p>

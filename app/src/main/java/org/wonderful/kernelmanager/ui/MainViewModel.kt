@@ -177,6 +177,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val kRel = hw.features.kernelRelease
             val resolvedPkvmDisabled = when {
                 virt.pkvmDisabledByCmdline -> true
+                virt.pkvmBootMarker != null -> {
+                    store.setPkvmBootPatchDisabled(slot, kRel, virt.pkvmBootMarker)
+                    virt.pkvmBootMarker
+                }
                 virt.pkvmOverriddenByBoot -> {
                     store.setPkvmBootPatchDisabled(slot, kRel, true)
                     true

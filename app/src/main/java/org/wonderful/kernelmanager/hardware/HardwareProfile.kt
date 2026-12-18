@@ -215,6 +215,7 @@ data class VirtualizationInfo(
     val hasPtrAuth: Boolean,
     val cmdlineKvmMode: String? = null,
     val dmesgKvmInit: String? = null,
+    val pkvmBootMarker: Boolean? = null,
     val pkvmOverriddenByBoot: Boolean = false,
     val pkvmDisabledByCmdline: Boolean = false,
 )
@@ -1481,15 +1482,54 @@ object HardwareDetector {
                 ?.lowercase()
         }
         val dmesgKvmInit = kv["KVM_INIT"]?.takeIf { it.isNotBlank() }
-        val pkvmOverridden = kv["PKVM_OV"] == "1" ||
-            (lastKvmCmdlineMode == "protected" && (dmesgKvmInit == "nvhe" || dmesgKvmInit == "vhe"))
         val isTensor = soc == SocFamily.TENSOR_G4 || soc == SocFamily.TENSOR_LEGACY
+        // On Pixel Tensor Wonderful kernels with kvm-arm.mode=protected, dmesg wraps after a few hours
+        // (1 MB ring buffer) so we inspect the actual WND_PKVM_OFF marker inside the active boot image.
+        val pkvmBootMarker: Boolean? = if (
+            RootShell.isRootAvailable && isTensor && hasKvmDev && isWonderful && lastKvmCmdlineMode == "protected"
+        ) {
+            val bundledMb = WonderfulCtl.magiskbootPath?.let { RootShell.shellQuote(it) } ?: "''"
+            val bootProbe = RootShell.exec(
+                """
+                MB=""
+                for c in $bundledMb /data/adb/ksu/bin/magiskboot /data/adb/ap/bin/magiskboot /data/adb/magisk/magiskboot; do
+                  if [ -n "${'$'}c" ] && [ -x "${'$'}c" ]; then MB="${'$'}c"; break; fi
+                done
+                SLOT=${'$'}(getprop ro.boot.slot_suffix 2>/dev/null || true)
+                BOOT="/dev/block/by-name/boot${'$'}SLOT"
+                if [ -n "${'$'}MB" ] && [ -e "${'$'}BOOT" ]; then
+                  W="/data/local/tmp/wnd_pkvm_chk"
+                  rm -rf "${'$'}W" && mkdir -p "${'$'}W"
+                  if dd if="${'$'}BOOT" of="${'$'}W/boot.img" bs=1M 2>/dev/null && (cd "${'$'}W" && "${'$'}MB" unpack boot.img >/dev/null 2>&1) && [ -f "${'$'}W/kernel" ]; then
+                    if "${'$'}MB" hexpatch "${'$'}W/kernel" 574e445f504b564d5f4f46463d3100 574e445f504b564d5f4f46463d3100 >/dev/null 2>&1; then
+                      echo "PKVM_BOOT=1"
+                    elif "${'$'}MB" hexpatch "${'$'}W/kernel" 574e445f504b564d5f4f46463d3000 574e445f504b564d5f4f46463d3000 >/dev/null 2>&1; then
+                      echo "PKVM_BOOT=0"
+                    fi
+                  fi
+                  rm -rf "${'$'}W"
+                fi
+                """.trimIndent(),
+            ).stdout
+            when (parseKv(bootProbe)["PKVM_BOOT"]) {
+                "1" -> true
+                "0" -> false
+                else -> null
+            }
+        } else {
+            null
+        }
+        val dmesgOverridden = kv["PKVM_OV"] == "1" ||
+            (lastKvmCmdlineMode == "protected" && (dmesgKvmInit == "nvhe" || dmesgKvmInit == "vhe"))
+        val pkvmOverridden = pkvmBootMarker ?: dmesgOverridden
         val pkvmDisabledByCmdline = when {
             lastKvmCmdlineMode == "nvhe" || lastKvmCmdlineMode == "none" -> true
             isTensor && hasKvmDev && lastKvmCmdlineMode == null && dmesgKvmInit != "protected" -> true
             else -> false
         }
         val kvmMode = when {
+            pkvmBootMarker == true && dmesgKvmInit == "protected" -> "Protected KVM (nVHE pending reboot)"
+            pkvmBootMarker == false && dmesgOverridden -> "nVHE Hypervisor (pKVM pending reboot)"
             pkvmOverridden -> "nVHE Hypervisor (pKVM overridden)"
             lastKvmCmdlineMode == "nvhe" -> "nVHE Hypervisor (cmdline)"
             lastKvmCmdlineMode == "none" -> "Disabled (cmdline)"
@@ -1536,6 +1576,7 @@ object HardwareDetector {
             hasPtrAuth = "paca" in lowerFeats || "pacg" in lowerFeats,
             cmdlineKvmMode = lastKvmCmdlineMode,
             dmesgKvmInit = dmesgKvmInit,
+            pkvmBootMarker = pkvmBootMarker,
             pkvmOverriddenByBoot = pkvmOverridden,
             pkvmDisabledByCmdline = pkvmDisabledByCmdline,
         )
