@@ -12,8 +12,8 @@ android {
         applicationId = "org.wonderful.kernelmanager"
         minSdk = 29
         targetSdk = 34
-        versionCode = 20800
-        versionName = "2.8.0"
+        versionCode = 20801
+        versionName = "2.8.1"
     }
 
     buildTypes {

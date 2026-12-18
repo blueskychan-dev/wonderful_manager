@@ -4,8 +4,8 @@
  * or dynamic linker dependencies and works across Android 10–17 (4KB & 16KB pages).
  *
  * Build:
- *   aarch64-linux-gcc -nostdlib -static -Os -ffreestanding -fno-stack-protector \
- *     -Wl,-z,max-page-size=16384 -Wl,--build-id=none \
+ *   aarch64-linux-gcc -nostdlib -fPIE -pie -Os -ffreestanding -fno-stack-protector \
+ *     -Wl,-z,max-page-size=16384 -Wl,--build-id=none -Wl,--no-dynamic-linker \
  *     -o app/src/main/jniLibs/arm64-v8a/libwonderful_ctl.so native/wonderful_ctl.c
  */
 
@@ -22,8 +22,6 @@
 #define WONDERFUL_CMD_VOLT_GET_ALL	3UL
 #define WONDERFUL_CMD_VOLT_SET		4UL
 #define WONDERFUL_CMD_FV_TABLE		5UL
-
-static char g_buf[16384];
 
 static inline long sc5(long nr, long a0, long a1, long a2, long a3, long a4)
 {
@@ -116,6 +114,7 @@ static void write_int_ln(int v)
 
 int ctl_main(long argc, char **argv)
 {
+	char buf[16384];
 	long r;
 
 	if (argc < 2)
@@ -132,9 +131,9 @@ int ctl_main(long argc, char **argv)
 
 	if (str_eq(argv[1], "build-info")) {
 		r = sc5(SYS_prctl, WONDERFUL_PRCTL_MAGIC, WONDERFUL_CMD_BUILD_INFO,
-			(long)g_buf, (long)sizeof(g_buf), 0);
+			(long)buf, (long)sizeof(buf), 0);
 		if (r > 0) {
-			write_all(1, g_buf, r);
+			write_all(1, buf, r);
 			return 0;
 		}
 		return 1;
@@ -142,9 +141,9 @@ int ctl_main(long argc, char **argv)
 
 	if (str_eq(argv[1], "volt-list")) {
 		r = sc5(SYS_prctl, WONDERFUL_PRCTL_MAGIC, WONDERFUL_CMD_VOLT_LIST,
-			(long)g_buf, (long)sizeof(g_buf), 0);
+			(long)buf, (long)sizeof(buf), 0);
 		if (r > 0) {
-			write_all(1, g_buf, r);
+			write_all(1, buf, r);
 			return 0;
 		}
 		return 1;
@@ -152,9 +151,9 @@ int ctl_main(long argc, char **argv)
 
 	if (str_eq(argv[1], "volt-get-all")) {
 		r = sc5(SYS_prctl, WONDERFUL_PRCTL_MAGIC, WONDERFUL_CMD_VOLT_GET_ALL,
-			(long)g_buf, (long)sizeof(g_buf), 0);
+			(long)buf, (long)sizeof(buf), 0);
 		if (r > 0) {
-			write_all(1, g_buf, r);
+			write_all(1, buf, r);
 			return 0;
 		}
 		return 1;
@@ -176,9 +175,9 @@ int ctl_main(long argc, char **argv)
 
 	if (str_eq(argv[1], "fv-table") && argc >= 3) {
 		r = sc5(SYS_prctl, WONDERFUL_PRCTL_MAGIC, WONDERFUL_CMD_FV_TABLE,
-			(long)argv[2], (long)g_buf, (long)sizeof(g_buf));
+			(long)argv[2], (long)buf, (long)sizeof(buf));
 		if (r > 0) {
-			write_all(1, g_buf, r);
+			write_all(1, buf, r);
 			return 0;
 		}
 		return 1;

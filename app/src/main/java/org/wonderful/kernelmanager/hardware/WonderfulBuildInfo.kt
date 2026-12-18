@@ -180,10 +180,12 @@ data class WonderfulBuildInfo(
                 .mapNotNull { line ->
                     val i = line.indexOf('=')
                     if (i <= 0) null
-                    else line.substring(0, i).trim().lowercase() to
-                        line.substring(i + 1).trim().removeSurrounding("\"")
+                    else {
+                        val k = line.substring(0, i).trim().lowercase()
+                        val v = line.substring(i + 1).trim().removeSurrounding("\"")
+                        if (k.matches(Regex("[a-z0-9_]+")) && v.isNotEmpty()) k to v else null
+                    }
                 }
-                .filter { it.second.isNotEmpty() }
                 .toMap()
             if (kv.isEmpty()) return null
             val (sigStatus, maintainer) = verify(kv)
