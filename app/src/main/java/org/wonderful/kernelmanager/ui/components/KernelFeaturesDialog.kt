@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import org.wonderful.kernelmanager.hardware.BuildSignatureStatus
+import org.wonderful.kernelmanager.hardware.GpuBackend
 import org.wonderful.kernelmanager.hardware.HardwareProfile
 import org.wonderful.kernelmanager.hardware.RootMethod
 import org.wonderful.kernelmanager.hardware.VoltageBackend
@@ -123,6 +124,10 @@ fun KernelFeaturesDialog(
         if (build.hasRelr) add(KernelFeatureEntry("RELR", "Enabled"))
         if (build.hasRamoops) add(KernelFeatureEntry("pstore / ramoops", "Enabled"))
         if (features.hasZramWriteback) add(KernelFeatureEntry("ZRAM writeback", "Enabled"))
+        if (hw.gpu.backend != GpuBackend.NONE) {
+            val gpuLabel = hw.gpu.displayName.ifBlank { hw.gpu.backend.name }
+            add(KernelFeatureEntry("GPU control", gpuLabel))
+        }
         if (hw.hasPowerEfficientWq) add(KernelFeatureEntry("Power-efficient WQ", "Supported"))
         if (hw.hasExynosHotplug) add(KernelFeatureEntry("Exynos hotplug", "Supported"))
         if (hw.hasExynosCstate) add(KernelFeatureEntry("Exynos C-state", "Supported"))
@@ -136,7 +141,9 @@ fun KernelFeaturesDialog(
             }
             add(KernelFeatureEntry("Voltage", label))
         }
-        if (hw.charger.hasBypassCharging) add(KernelFeatureEntry("Bypass charging", "Supported"))
+        if (hw.charger.hasBypassCharging || hw.charger.genericSuspendPath != null) {
+            add(KernelFeatureEntry("Bypass / pause charging", "Supported"))
+        }
         if (hw.charger.hasChargeStopLevel) add(KernelFeatureEntry("Charge stop limit", "Supported"))
         if (hw.charger.hasChargeCurrentLimit || hw.charger.fallbackCurrentLimitPath != null) {
             add(KernelFeatureEntry("Current limit", "Supported"))

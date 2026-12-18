@@ -257,12 +257,16 @@ fun SystemScreen(
             val supportsIdroid = kMajor > 5 || (kMajor == 5 && kMinor >= 10)
             val vmTip = if (supportsIdroid) SettingTips.idroidBoost else SettingTips.vmEmulationBoost
             val vmSubtitle = when {
+                hw.gpu.backend == GpuBackend.ADRENO_KGSL ->
+                    "Disables phantom process killer, raises vm.max_map_count to 524k, sets Adreno floor & throttling off, fast walt/schedutil ramp & THP madvise"
                 hw.gpu.backend == GpuBackend.EXYNOS_MALI ->
                     "Disables phantom process killer, raises vm.max_map_count to 524k, enables THP madvise, tunes Mali floor (338 MHz, 75% highspeed), 500 us schedutil & KVM halt_poll"
-                supportsIdroid ->
+                hw.gpu.backend == GpuBackend.PIXEL_MALI && supportsIdroid ->
                     "Disables phantom process killer, raises vm.max_map_count to 524k, tunes Mali DVFS (8 ms poll, 467 MHz floor) & fast schedutil ramp"
+                hw.gpu.backend == GpuBackend.GENERIC_DEVFREQ ->
+                    "Disables phantom process killer, raises vm.max_map_count to 524k, elevates GPU floor, fast 500 us ramp & THP madvise"
                 else ->
-                    "Disables phantom process killer, raises vm.max_map_count to 524k, enables THP madvise, 500 us schedutil ramp & KVM halt_poll"
+                    "Disables phantom process killer, raises vm.max_map_count to 524k, enables THP madvise, 500 us governor ramp & KVM halt_poll"
             }
             ExpandableSectionCard(
                 title = "VMs & emulation",

@@ -122,7 +122,9 @@ fun PowerScreen(
                         }
                         StatusPill(
                             label = wattsStr,
-                            active = bat.status.equals("Charging", ignoreCase = true) || bat.bypassCharging,
+                            active = bat.status.equals("Charging", ignoreCase = true) ||
+                                bat.bypassCharging ||
+                                bat.genericSuspended == true,
                             icon = Icons.Rounded.Bolt,
                         )
                     }
@@ -253,12 +255,15 @@ fun PowerScreen(
 
         // Charging Controls
         val cdir = hw.charger.chargerDir
-        val hasAnyChargerControl = cdir != null && (
+        val hasWonderfulChargerControl = cdir != null && (
             hw.charger.hasBypassCharging ||
                 hw.charger.hasChargeCurrentLimit ||
                 hw.charger.hasChargeVoltageLimit ||
                 hw.charger.hasChargeStopLevel
             )
+        val hasGenericSuspend = !hw.charger.hasBypassCharging && hw.charger.genericSuspendPath != null
+        val hasFallbackCurrentLimit = !hw.charger.hasChargeCurrentLimit && hw.charger.fallbackCurrentLimitPath != null
+        val hasAnyChargerControl = hasWonderfulChargerControl || hasGenericSuspend || hasFallbackCurrentLimit
         item {
             SectionHeader(
                 title = "Charging Controls",
@@ -273,181 +278,246 @@ fun PowerScreen(
                         text = if (!state.hasRoot) {
                             "Root access is required to inspect and control hardware charging limits."
                         } else {
-                            "Wonderful Kernel charger sysfs controls were not detected on this kernel. Flash Wonderful Kernel for hardware bypass charging, wattage limits, and voltage ceiling controls."
+                            "No writable charger control sysfs nodes were detected on this kernel."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    val dir = cdir!!
-                    if (hw.charger.hasBypassCharging) {
+                    if (hasWonderfulChargerControl && cdir != null) {
+                        val dir = cdir
+                        if (hw.charger.hasBypassCharging) {
+                            SwitchSettingRow(
+                                title = "Hardware bypass charging",
+                                subtitle = "Stops battery charging while keeping the USB buck active so the adapter powers the phone directly without heating the battery",
+                                checked = snap?.battery?.bypassCharging == true,
+                                enabled = state.hasRoot,
+                                tip = SettingTips.bypassCharging,
+                                onCheckedChange = { enabled ->
+                                    onApplySysfs(
+                                        "$dir/bypass_charging",
+                                        if (enabled) "1" else "0",
+                                        "bypass charging",
+                                        true,
+                                    )
+                                },
+                            )
+                        }
+
+                        if (hw.charger.hasChargeCurrentLimit) {
+                            HorizontalDivider()
+                            val curLimitMa = snap?.battery?.chargeCurrentLimitMa ?: 0
+                            val approxW = if (curLimitMa > 0) String.format("~%.1f W", (curLimitMa / 1000f) * 4.35f) else "Stock (max)"
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = "Charging speed / wattage limit",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    InfoTipButton(tip = SettingTips.chargePowerLimit)
+                                }
+                                Text(
+                                    text = if (curLimitMa > 0) "$curLimitMa mA ($approxW)" else "Stock",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                for (preset in chargeSpeedPresets) {
+                                    val selected = if (preset.ma == 0) {
+                                        curLimitMa == 0
+                                    } else {
+                                        abs(curLimitMa - preset.ma) <= 150
+                                    }
+                                    FilterChip(
+                                        selected = selected,
+                                        enabled = state.hasRoot,
+                                        onClick = {
+                                            onApplySysfs(
+                                                "$dir/charge_current_limit_ma",
+                                                preset.ma.toString(),
+                                                "charge limit (${preset.label})",
+                                                true,
+                                            )
+                                        },
+                                        label = { Text(preset.label) },
+                                    )
+                                }
+                            }
+
+                            var sliderMa by remember(curLimitMa) {
+                                mutableFloatStateOf(if (curLimitMa in 500..8500) curLimitMa.toFloat() else 8500f)
+                            }
+                            SliderSettingRow(
+                                title = "Fine current cap",
+                                valueLabel = if (sliderMa >= 8500f && curLimitMa == 0) {
+                                    "Stock"
+                                } else {
+                                    "${sliderMa.roundToInt()} mA (~${String.format("%.1f", (sliderMa / 1000f) * 4.35f)} W)"
+                                },
+                                value = sliderMa,
+                                valueRange = 500f..8500f,
+                                steps = 31,
+                                enabled = state.hasRoot,
+                                onValueChange = { sliderMa = (it / 250f).roundToInt() * 250f },
+                                onValueChangeFinished = {
+                                    val target = sliderMa.roundToInt()
+                                    val writeVal = if (target >= 8500) 0 else target
+                                    onApplySysfs(
+                                        "$dir/charge_current_limit_ma",
+                                        writeVal.toString(),
+                                        if (writeVal == 0) "charge limit (Stock)" else "charge limit ($writeVal mA)",
+                                        true,
+                                    )
+                                },
+                            )
+                        }
+
+                        if (hw.charger.hasChargeVoltageLimit) {
+                            HorizontalDivider()
+                            val curFv = snap?.battery?.chargeVoltageLimitMv ?: 0
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = "Max charge voltage ceiling",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    InfoTipButton(tip = SettingTips.chargeVoltageLimit)
+                                }
+                                Text(
+                                    text = if (curFv > 0) "$curFv mV" else "Stock",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                for ((label, mv) in chargeVoltagePresets) {
+                                    FilterChip(
+                                        selected = curFv == mv,
+                                        enabled = state.hasRoot,
+                                        onClick = {
+                                            onApplySysfs(
+                                                "$dir/charge_voltage_limit_mv",
+                                                mv.toString(),
+                                                "charge voltage ($label)",
+                                                true,
+                                            )
+                                        },
+                                        label = { Text(label) },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (hw.charger.hasChargeStopLevel) {
+                            HorizontalDivider()
+                            val curStop = (snap?.battery?.chargeStopLevel ?: 100).coerceIn(50, 100)
+                            var stopVal by remember(curStop) { mutableFloatStateOf(curStop.toFloat()) }
+                            SliderSettingRow(
+                                title = "Charge stop level",
+                                valueLabel = "${stopVal.roundToInt()}%",
+                                value = stopVal,
+                                valueRange = 50f..100f,
+                                steps = 9,
+                                enabled = state.hasRoot,
+                                tip = SettingTips.chargeStopLevel,
+                                onValueChange = { stopVal = (it / 5f).roundToInt() * 5f },
+                                onValueChangeFinished = {
+                                    val target = stopVal.roundToInt()
+                                    val startLevel = (target - 5).coerceAtLeast(45)
+                                    if (hw.charger.hasChargeStartLevel) {
+                                        onApplySysfs("$dir/charge_start_level", startLevel.toString(), null, true)
+                                    }
+                                    onApplySysfs("$dir/charge_stop_level", target.toString(), "charge stop level", true)
+                                },
+                            )
+                        }
+                    }
+
+                    if (hasGenericSuspend) {
+                        val suspendPath = hw.charger.genericSuspendPath!!
+                        if (hasWonderfulChargerControl) HorizontalDivider()
                         SwitchSettingRow(
-                            title = "Hardware bypass charging",
-                            subtitle = "Stops battery charging while keeping the USB buck active so the adapter powers the phone directly without heating the battery",
-                            checked = snap?.battery?.bypassCharging == true,
+                            title = hw.charger.genericSuspendLabel ?: "Pause charging",
+                            subtitle = "Suspends battery charging via stock power_supply sysfs while plugged in",
+                            checked = snap?.battery?.genericSuspended == true,
                             enabled = state.hasRoot,
                             tip = SettingTips.bypassCharging,
-                            onCheckedChange = { enabled ->
-                                onApplySysfs(
-                                    "$dir/bypass_charging",
-                                    if (enabled) "1" else "0",
-                                    "bypass charging",
-                                    true,
-                                )
-                            },
-                        )
-                    }
-
-                    if (hw.charger.hasChargeCurrentLimit) {
-                        HorizontalDivider()
-                        val curLimitMa = snap?.battery?.chargeCurrentLimitMa ?: 0
-                        val approxW = if (curLimitMa > 0) String.format("~%.1f W", (curLimitMa / 1000f) * 4.35f) else "Stock (max)"
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    text = "Charging speed / wattage limit",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                InfoTipButton(tip = SettingTips.chargePowerLimit)
-                            }
-                            Text(
-                                text = if (curLimitMa > 0) "$curLimitMa mA ($approxW)" else "Stock",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            for (preset in chargeSpeedPresets) {
-                                val selected = if (preset.ma == 0) {
-                                    curLimitMa == 0
+                            onCheckedChange = { paused ->
+                                val writeVal = if (hw.charger.genericSuspendInvert) {
+                                    if (paused) "0" else "1"
                                 } else {
-                                    abs(curLimitMa - preset.ma) <= 150
+                                    if (paused) "1" else "0"
                                 }
-                                FilterChip(
-                                    selected = selected,
-                                    enabled = state.hasRoot,
-                                    onClick = {
-                                        onApplySysfs(
-                                            "$dir/charge_current_limit_ma",
-                                            preset.ma.toString(),
-                                            "charge limit (${preset.label})",
-                                            true,
-                                        )
-                                    },
-                                    label = { Text(preset.label) },
-                                )
-                            }
-                        }
-
-                        var sliderMa by remember(curLimitMa) {
-                            mutableFloatStateOf(if (curLimitMa in 500..8500) curLimitMa.toFloat() else 8500f)
-                        }
-                        SliderSettingRow(
-                            title = "Fine current cap",
-                            valueLabel = if (sliderMa >= 8500f && curLimitMa == 0) {
-                                "Stock"
-                            } else {
-                                "${sliderMa.roundToInt()} mA (~${String.format("%.1f", (sliderMa / 1000f) * 4.35f)} W)"
-                            },
-                            value = sliderMa,
-                            valueRange = 500f..8500f,
-                            steps = 31,
-                            enabled = state.hasRoot,
-                            onValueChange = { sliderMa = (it / 250f).roundToInt() * 250f },
-                            onValueChangeFinished = {
-                                val target = sliderMa.roundToInt()
-                                val writeVal = if (target >= 8500) 0 else target
-                                onApplySysfs(
-                                    "$dir/charge_current_limit_ma",
-                                    writeVal.toString(),
-                                    if (writeVal == 0) "charge limit (Stock)" else "charge limit ($writeVal mA)",
-                                    true,
-                                )
+                                onApplySysfs(suspendPath, writeVal, "charging suspend", false)
                             },
                         )
                     }
 
-                    if (hw.charger.hasChargeVoltageLimit) {
-                        HorizontalDivider()
-                        val curFv = snap?.battery?.chargeVoltageLimitMv ?: 0
+                    if (hasFallbackCurrentLimit) {
+                        val limitPath = hw.charger.fallbackCurrentLimitPath!!
+                        if (hasWonderfulChargerControl || hasGenericSuspend) HorizontalDivider()
+                        val curFallbackMa = snap?.battery?.fallbackCurrentLimitMa
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    text = "Max charge voltage ceiling",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                InfoTipButton(tip = SettingTips.chargeVoltageLimit)
-                            }
                             Text(
-                                text = if (curFv > 0) "$curFv mV" else "Stock",
+                                text = "Max charge current (stock sysfs)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = curFallbackMa?.let { "$it mA" } ?: "--",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary,
                             )
                         }
+                        val stockPresets = listOf(500, 1000, 1500, 2000, 3000, 4500)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            for ((label, mv) in chargeVoltagePresets) {
+                            for (ma in stockPresets) {
                                 FilterChip(
-                                    selected = curFv == mv,
+                                    selected = curFallbackMa != null && abs(curFallbackMa - ma) <= 150,
                                     enabled = state.hasRoot,
                                     onClick = {
                                         onApplySysfs(
-                                            "$dir/charge_voltage_limit_mv",
-                                            mv.toString(),
-                                            "charge voltage ($label)",
-                                            true,
+                                            limitPath,
+                                            (ma * 1000).toString(),
+                                            "charge current ($ma mA)",
+                                            false,
                                         )
                                     },
-                                    label = { Text(label) },
+                                    label = { Text("$ma mA") },
                                 )
                             }
                         }
-                    }
-
-                    if (hw.charger.hasChargeStopLevel) {
-                        HorizontalDivider()
-                        val curStop = (snap?.battery?.chargeStopLevel ?: 100).coerceIn(50, 100)
-                        var stopVal by remember(curStop) { mutableFloatStateOf(curStop.toFloat()) }
-                        SliderSettingRow(
-                            title = "Charge stop level",
-                            valueLabel = "${stopVal.roundToInt()}%",
-                            value = stopVal,
-                            valueRange = 50f..100f,
-                            steps = 9,
-                            enabled = state.hasRoot,
-                            tip = SettingTips.chargeStopLevel,
-                            onValueChange = { stopVal = (it / 5f).roundToInt() * 5f },
-                            onValueChangeFinished = {
-                                val target = stopVal.roundToInt()
-                                val startLevel = (target - 5).coerceAtLeast(45)
-                                if (hw.charger.hasChargeStartLevel) {
-                                    onApplySysfs("$dir/charge_start_level", startLevel.toString(), null, true)
-                                }
-                                onApplySysfs("$dir/charge_stop_level", target.toString(), "charge stop level", true)
-                            },
-                        )
                     }
                 }
             }

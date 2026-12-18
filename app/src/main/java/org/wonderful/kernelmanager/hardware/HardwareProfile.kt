@@ -23,6 +23,8 @@ enum class SocFamily(val displayName: String) {
     TENSOR_G4("Google Tensor G4 (zumapro)"),
     TENSOR_LEGACY("Google Tensor (gs/zuma)"),
     EXYNOS_9810("Samsung Exynos 9810"),
+    SNAPDRAGON("Qualcomm Snapdragon"),
+    MEDIATEK("MediaTek"),
     GENERIC("Generic ARM64"),
 }
 
@@ -47,6 +49,8 @@ data class CpuClusterSpec(
 enum class GpuBackend {
     PIXEL_MALI,
     EXYNOS_MALI,
+    ADRENO_KGSL,
+    GENERIC_DEVFREQ,
     NONE,
 }
 
@@ -67,6 +71,13 @@ data class GpuSpec(
     val hasHighspeedClock: Boolean = false,
     val hasHighspeedLoad: Boolean = false,
     val governorUsesIndex: Boolean = false,
+    val displayName: String = "",
+    val freqWriteMultiplier: Long = 1L,
+    val hasAdrenoThrottling: Boolean = false,
+    val hasAdrenoBoost: Boolean = false,
+    val hasAdrenoForceClk: Boolean = false,
+    val hasAdrenoForceBus: Boolean = false,
+    val hasAdrenoBusyPct: Boolean = false,
 )
 
 data class DisplayControlSpec(
@@ -138,6 +149,9 @@ data class ChargerSpec(
     val hasChargeStopLevel: Boolean,
     val hasChargeStartLevel: Boolean,
     val fallbackCurrentLimitPath: String?,
+    val genericSuspendPath: String? = null,
+    val genericSuspendInvert: Boolean = false,
+    val genericSuspendLabel: String? = null,
 )
 
 data class ThermalZoneSpec(
@@ -386,12 +400,17 @@ object HardwareDetector {
             ?: RootShell.execLocal("uname", "-r").stdout.trim()
             .ifEmpty { System.getProperty("os.version") ?: "unknown" }
 
+        val socMfr = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER.lowercase() else ""
+        val socModel = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL.lowercase() else ""
         val soc = when {
             device in setOf("komodo", "caiman", "tokay", "comet", "tegu") ||
                 board.contains("zumapro") || board.contains("caimito") -> SocFamily.TENSOR_G4
             hardware.contains("gs101") || hardware.contains("gs201") ||
                 hardware.contains("zuma") || board.contains("shusky") || board.contains("pantah") -> SocFamily.TENSOR_LEGACY
             hardware.contains("9810") || board.contains("9810") || device in setOf("crownlte", "star2lte", "starlte") -> SocFamily.EXYNOS_9810
+            socMfr.contains("qti") || socMfr.contains("qualcomm") || hardware == "qcom" ||
+                socModel.startsWith("sm") || socModel.startsWith("sdm") || socModel.startsWith("qcs") -> SocFamily.SNAPDRAGON
+            socMfr.contains("mediatek") || hardware.startsWith("mt") || socModel.startsWith("mt") -> SocFamily.MEDIATEK
             else -> SocFamily.GENERIC
         }
 
@@ -416,6 +435,10 @@ object HardwareDetector {
                 "$samsungChargerDir/charge_start_level",
                 "/sys/class/power_supply/battery/constant_charge_current_max",
                 "/sys/class/power_supply/main-charger/constant_charge_current_max",
+                "/sys/class/power_supply/battery/input_suspend",
+                "/sys/class/power_supply/main-charger/input_suspend",
+                "/sys/class/power_supply/battery/batt_slate_mode",
+                "/sys/class/power_supply/battery/charging_enabled",
                 "/sys/block/sda/queue/scheduler",
                 "/sys/block/sda/size",
                 "/sys/block/mmcblk0/queue/scheduler",
@@ -817,6 +840,7 @@ object HardwareDetector {
                 else -> when (entries.size) {
                     2 -> if (index == 0) "Little" else "Big"
                     3 -> listOf("Little", "Mid", "Prime").getOrElse(index) { "Cluster $index" }
+                    4 -> listOf("Little", "Mid", "Performance", "Prime").getOrElse(index) { "Cluster $index" }
                     else -> "Policy $id"
                 }
             }
@@ -835,101 +859,222 @@ object HardwareDetector {
         if (!RootShell.isRootAvailable) {
             return GpuSpec(GpuBackend.NONE, "", emptyList(), emptyList(), hasHeadroom = false, hasPowerPolicy = false)
         }
+
+        // 1. Qualcomm Adreno KGSL (/sys/class/kgsl/kgsl-3d0)
+        val kgsl = "/sys/class/kgsl/kgsl-3d0"
+        val kgslProbe = RootShell.existsAll(
+            listOf(
+                "$kgsl/devfreq/available_frequencies",
+                "$kgsl/devfreq/min_freq",
+                "$kgsl/devfreq/max_freq",
+                "$kgsl/devfreq/governor",
+                "$kgsl/devfreq/available_governors",
+                "$kgsl/gpu_model",
+                "$kgsl/gpu_busy_percentage",
+                "$kgsl/throttling",
+                "$kgsl/adrenoboost",
+                "$kgsl/force_clk_on",
+                "$kgsl/force_bus_on",
+            )
+        )
+        if ("$kgsl/devfreq/available_frequencies" in kgslProbe &&
+            "$kgsl/devfreq/min_freq" in kgslProbe &&
+            "$kgsl/devfreq/max_freq" in kgslProbe
+        ) {
+            val files = RootShell.readFiles(
+                listOf(
+                    "$kgsl/devfreq/available_frequencies",
+                    "$kgsl/devfreq/available_governors",
+                    "$kgsl/gpu_model",
+                )
+            )
+            val rawFreqs = files["$kgsl/devfreq/available_frequencies"]
+                ?.split(Regex("\\s+"))
+                ?.mapNotNull { it.toLongOrNull() }
+                ?.filter { it > 0L }
+                ?.distinct()
+                ?.sorted()
+                ?: emptyList()
+            val isHz = (rawFreqs.lastOrNull() ?: 0L) > 10_000_000L
+            val freqsKhz = if (isHz) rawFreqs.map { it / 1000L } else rawFreqs
+            val govs = files["$kgsl/devfreq/available_governors"]
+                ?.split(Regex("\\s+"))
+                ?.filter { it.isNotBlank() }
+                ?: emptyList()
+            val rawModel = files["$kgsl/gpu_model"]?.trim().orEmpty()
+            val prettyModel = formatAdrenoModel(rawModel)
+            if (freqsKhz.isNotEmpty()) {
+                return GpuSpec(
+                    backend = GpuBackend.ADRENO_KGSL,
+                    basePath = kgsl,
+                    availableFreqsKhz = freqsKhz,
+                    availableGovernors = govs,
+                    hasHeadroom = false,
+                    hasPowerPolicy = false,
+                    minClockNode = "devfreq/min_freq",
+                    maxClockNode = "devfreq/max_freq",
+                    displayName = prettyModel,
+                    freqWriteMultiplier = if (isHz) 1000L else 1L,
+                    hasAdrenoThrottling = "$kgsl/throttling" in kgslProbe,
+                    hasAdrenoBoost = "$kgsl/adrenoboost" in kgslProbe,
+                    hasAdrenoForceClk = "$kgsl/force_clk_on" in kgslProbe,
+                    hasAdrenoForceBus = "$kgsl/force_bus_on" in kgslProbe,
+                    hasAdrenoBusyPct = "$kgsl/gpu_busy_percentage" in kgslProbe,
+                )
+            }
+        }
+
+        // 2. Pixel / Exynos Mali platform sysfs
         val candidates = RootShell.exec(
             "ls -d /sys/devices/platform/*.mali /sys/devices/platform/17500000.mali /sys/devices/platform/13900000.mali 2>/dev/null | head -n 4"
         ).stdout.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
-        if (candidates.isEmpty()) {
-            return GpuSpec(GpuBackend.NONE, "", emptyList(), emptyList(), hasHeadroom = false, hasPowerPolicy = false)
-        }
 
-        val probePaths = candidates.flatMap { d ->
-            listOf(
-                "$d/scaling_max_freq",
-                "$d/available_frequencies",
-                "$d/capacity_headroom",
-                "$d/capacity_history_depth",
-                "$d/gpu_top",
-                "$d/power_policy",
-                "$d/dvfs_period",
-                "$d/mcu_shader_pwroff_timeout",
-                "$d/idle_hysteresis_time",
-                "$d/max_clock",
-                "$d/dvfs_min_lock",
-                "$d/dvfs_max_lock",
-                "$d/dvfs_governor",
-                "$d/highspeed_clock",
-                "$d/highspeed_load",
-                "$d/dvfs_table",
-            )
-        }
-        val present = RootShell.existsAll(probePaths)
-
-        for (dir in candidates) {
-            if ("$dir/scaling_max_freq" in present && "$dir/available_frequencies" in present) {
-                val files = RootShell.readFiles(
-                    listOf("$dir/available_frequencies", "$dir/available_governors")
-                )
-                val freqs = files["$dir/available_frequencies"]
-                    ?.split(Regex("\\s+"))
-                    ?.mapNotNull { it.toLongOrNull() }
-                    ?.sorted()
-                    ?: emptyList()
-                val govs = files["$dir/available_governors"]
-                    ?.split(Regex("\\s+"))
-                    ?.filter { it.isNotBlank() }
-                    ?: emptyList()
-                return GpuSpec(
-                    backend = GpuBackend.PIXEL_MALI,
-                    basePath = dir,
-                    availableFreqsKhz = freqs,
-                    availableGovernors = govs,
-                    hasHeadroom = "$dir/capacity_headroom" in present,
-                    hasPowerPolicy = "$dir/power_policy" in present,
-                    hasHistoryDepth = "$dir/capacity_history_depth" in present,
-                    hasGpuTop = "$dir/gpu_top" in present,
-                    hasDvfsPeriod = "$dir/dvfs_period" in present,
-                    hasShaderPwroffTimeout = "$dir/mcu_shader_pwroff_timeout" in present,
-                    hasIdleHysteresis = "$dir/idle_hysteresis_time" in present,
+        if (candidates.isNotEmpty()) {
+            val probePaths = candidates.flatMap { d ->
+                listOf(
+                    "$d/scaling_max_freq",
+                    "$d/available_frequencies",
+                    "$d/capacity_headroom",
+                    "$d/capacity_history_depth",
+                    "$d/gpu_top",
+                    "$d/power_policy",
+                    "$d/dvfs_period",
+                    "$d/mcu_shader_pwroff_timeout",
+                    "$d/idle_hysteresis_time",
+                    "$d/max_clock",
+                    "$d/dvfs_min_lock",
+                    "$d/dvfs_max_lock",
+                    "$d/dvfs_governor",
+                    "$d/highspeed_clock",
+                    "$d/highspeed_load",
+                    "$d/dvfs_table",
                 )
             }
-            if (("$dir/dvfs_max_lock" in present || "$dir/max_clock" in present) && "$dir/dvfs_table" in present) {
-                val files = RootShell.readFiles(
-                    listOf("$dir/dvfs_table", "$dir/dvfs_governor"),
-                    multilinePaths = setOf("$dir/dvfs_governor"),
-                )
-                val freqs = files["$dir/dvfs_table"]
-                    ?.split(Regex("\\s+"))
-                    ?.mapNotNull { it.toLongOrNull() }
-                    ?.distinct()
-                    ?.sorted()
-                    ?: emptyList()
-                val rawGov = files["$dir/dvfs_governor"]
-                val usesIndex = rawGov?.contains("[Current Governor]") == true
-                val parsedGovs = rawGov
-                    ?.lineSequence()
-                    ?.map { it.trim() }
-                    ?.filter { it.isNotEmpty() && !it.startsWith("[") }
-                    ?.toList()
-                    .orEmpty()
-                val govs = parsedGovs.ifEmpty {
-                    listOf("Default", "Interactive", "Joint", "Static", "Booster", "Dynamic")
+            val present = RootShell.existsAll(probePaths)
+
+            for (dir in candidates) {
+                if ("$dir/scaling_max_freq" in present && "$dir/available_frequencies" in present) {
+                    val files = RootShell.readFiles(
+                        listOf("$dir/available_frequencies", "$dir/available_governors")
+                    )
+                    val freqs = files["$dir/available_frequencies"]
+                        ?.split(Regex("\\s+"))
+                        ?.mapNotNull { it.toLongOrNull() }
+                        ?.sorted()
+                        ?: emptyList()
+                    val govs = files["$dir/available_governors"]
+                        ?.split(Regex("\\s+"))
+                        ?.filter { it.isNotBlank() }
+                        ?: emptyList()
+                    return GpuSpec(
+                        backend = GpuBackend.PIXEL_MALI,
+                        basePath = dir,
+                        availableFreqsKhz = freqs,
+                        availableGovernors = govs,
+                        hasHeadroom = "$dir/capacity_headroom" in present,
+                        hasPowerPolicy = "$dir/power_policy" in present,
+                        hasHistoryDepth = "$dir/capacity_history_depth" in present,
+                        hasGpuTop = "$dir/gpu_top" in present,
+                        hasDvfsPeriod = "$dir/dvfs_period" in present,
+                        hasShaderPwroffTimeout = "$dir/mcu_shader_pwroff_timeout" in present,
+                        hasIdleHysteresis = "$dir/idle_hysteresis_time" in present,
+                        minClockNode = "scaling_min_freq",
+                        maxClockNode = "scaling_max_freq",
+                        displayName = "Pixel Mali GPU",
+                    )
                 }
-                return GpuSpec(
-                    backend = GpuBackend.EXYNOS_MALI,
-                    basePath = dir,
-                    availableFreqsKhz = freqs,
-                    availableGovernors = govs,
-                    hasHeadroom = false,
-                    hasPowerPolicy = "$dir/power_policy" in present,
-                    minClockNode = if ("$dir/dvfs_min_lock" in present) "dvfs_min_lock" else "min_clock",
-                    maxClockNode = if ("$dir/dvfs_max_lock" in present) "dvfs_max_lock" else "max_clock",
-                    hasHighspeedClock = "$dir/highspeed_clock" in present,
-                    hasHighspeedLoad = "$dir/highspeed_load" in present,
-                    governorUsesIndex = usesIndex,
-                )
+                if (("$dir/dvfs_max_lock" in present || "$dir/max_clock" in present) && "$dir/dvfs_table" in present) {
+                    val files = RootShell.readFiles(
+                        listOf("$dir/dvfs_table", "$dir/dvfs_governor"),
+                        multilinePaths = setOf("$dir/dvfs_governor"),
+                    )
+                    val freqs = files["$dir/dvfs_table"]
+                        ?.split(Regex("\\s+"))
+                        ?.mapNotNull { it.toLongOrNull() }
+                        ?.distinct()
+                        ?.sorted()
+                        ?: emptyList()
+                    val rawGov = files["$dir/dvfs_governor"]
+                    val usesIndex = rawGov?.contains("[Current Governor]") == true
+                    val parsedGovs = rawGov
+                        ?.lineSequence()
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() && !it.startsWith("[") }
+                        ?.toList()
+                        .orEmpty()
+                    val govs = parsedGovs.ifEmpty {
+                        listOf("Default", "Interactive", "Joint", "Static", "Booster", "Dynamic")
+                    }
+                    return GpuSpec(
+                        backend = GpuBackend.EXYNOS_MALI,
+                        basePath = dir,
+                        availableFreqsKhz = freqs,
+                        availableGovernors = govs,
+                        hasHeadroom = false,
+                        hasPowerPolicy = "$dir/power_policy" in present,
+                        minClockNode = if ("$dir/dvfs_min_lock" in present) "dvfs_min_lock" else "min_clock",
+                        maxClockNode = if ("$dir/dvfs_max_lock" in present) "dvfs_max_lock" else "max_clock",
+                        hasHighspeedClock = "$dir/highspeed_clock" in present,
+                        hasHighspeedLoad = "$dir/highspeed_load" in present,
+                        governorUsesIndex = usesIndex,
+                        displayName = "Exynos Mali GPU",
+                    )
+                }
             }
         }
+
+        // 3. Generic devfreq GPU fallback (MediaTek Mali / Panfrost / PowerVR / other SoCs)
+        val devfreqGpu = RootShell.exec(
+            "ls -d /sys/class/devfreq/*mali* /sys/class/devfreq/*gpu* /sys/class/devfreq/*panfrost* /sys/class/devfreq/*pvr* 2>/dev/null | head -n 4"
+        ).stdout.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
+        if (devfreqGpu.isNotEmpty()) {
+            val probe = RootShell.existsAll(
+                devfreqGpu.flatMap { d ->
+                    listOf("$d/available_frequencies", "$d/min_freq", "$d/max_freq", "$d/cur_freq", "$d/available_governors")
+                }
+            )
+            for (dir in devfreqGpu) {
+                if ("$dir/available_frequencies" in probe && "$dir/min_freq" in probe && "$dir/max_freq" in probe) {
+                    val files = RootShell.readFiles(listOf("$dir/available_frequencies", "$dir/available_governors"))
+                    val rawFreqs = files["$dir/available_frequencies"]
+                        ?.split(Regex("\\s+"))
+                        ?.mapNotNull { it.toLongOrNull() }
+                        ?.filter { it > 0L }
+                        ?.distinct()
+                        ?.sorted()
+                        ?: emptyList()
+                    val isHz = (rawFreqs.lastOrNull() ?: 0L) > 10_000_000L
+                    val freqsKhz = if (isHz) rawFreqs.map { it / 1000L } else rawFreqs
+                    val govs = files["$dir/available_governors"]
+                        ?.split(Regex("\\s+"))
+                        ?.filter { it.isNotBlank() }
+                        ?: emptyList()
+                    if (freqsKhz.isNotEmpty()) {
+                        return GpuSpec(
+                            backend = GpuBackend.GENERIC_DEVFREQ,
+                            basePath = dir,
+                            availableFreqsKhz = freqsKhz,
+                            availableGovernors = govs,
+                            hasHeadroom = false,
+                            hasPowerPolicy = false,
+                            minClockNode = "min_freq",
+                            maxClockNode = "max_freq",
+                            displayName = "GPU (${dir.substringAfterLast('/')})",
+                            freqWriteMultiplier = if (isHz) 1000L else 1L,
+                        )
+                    }
+                }
+            }
+        }
+
         return GpuSpec(GpuBackend.NONE, "", emptyList(), emptyList(), hasHeadroom = false, hasPowerPolicy = false)
+    }
+
+    private fun formatAdrenoModel(raw: String): String {
+        if (raw.isBlank()) return "Adreno GPU"
+        val clean = raw.replace(Regex("v\\d+$", RegexOption.IGNORE_CASE), "")
+        val m = Regex("Adreno\\s*(\\d+\\w*)", RegexOption.IGNORE_CASE).find(clean)
+        return if (m != null) "Adreno ${m.groupValues[1]}" else raw
     }
 
     private suspend fun detectVoltage(existProbe: Set<String>, soc: SocFamily): VoltageSpec {
@@ -1057,11 +1202,47 @@ object HardwareDetector {
         return before != null && after != null && before.second != after.second
     }
 
-    private fun detectCharger(googleDir: String, samsungDir: String, existProbe: Set<String>): ChargerSpec {
+    private suspend fun detectCharger(googleDir: String, samsungDir: String, existProbe: Set<String>): ChargerSpec {
+        val stockCandidates = listOf(
+            "/sys/class/power_supply/battery/constant_charge_current_max",
+            "/sys/class/power_supply/main-charger/constant_charge_current_max",
+            "/sys/class/power_supply/battery/input_suspend",
+            "/sys/class/power_supply/main-charger/input_suspend",
+            "/sys/class/power_supply/battery/batt_slate_mode",
+            "/sys/class/power_supply/battery/charging_enabled",
+        ).filter { it in existProbe }
+
+        val writable = if (stockCandidates.isNotEmpty() && RootShell.isRootAvailable) {
+            val sb = StringBuilder()
+            for (p in stockCandidates) {
+                val q = RootShell.shellQuote(p)
+                sb.append("m=\$(stat -L -c %A $q 2>/dev/null || true); case \"\$m\" in *w*) echo $q;; esac\n")
+            }
+            RootShell.exec(sb.toString()).stdout
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        } else {
+            emptySet()
+        }
+
         val fallbackLimit = listOf(
             "/sys/class/power_supply/battery/constant_charge_current_max",
             "/sys/class/power_supply/main-charger/constant_charge_current_max",
-        ).firstOrNull { it in existProbe }
+        ).firstOrNull { it in writable }
+
+        val (genSuspendPath, genSuspendInvert, genSuspendLabel) = when {
+            "/sys/class/power_supply/battery/input_suspend" in writable ->
+                Triple("/sys/class/power_supply/battery/input_suspend", false, "Pause charging (input suspend)")
+            "/sys/class/power_supply/main-charger/input_suspend" in writable ->
+                Triple("/sys/class/power_supply/main-charger/input_suspend", false, "Pause charging (input suspend)")
+            "/sys/class/power_supply/battery/batt_slate_mode" in writable ->
+                Triple("/sys/class/power_supply/battery/batt_slate_mode", false, "Bypass charging (slate mode)")
+            "/sys/class/power_supply/battery/charging_enabled" in writable ->
+                Triple("/sys/class/power_supply/battery/charging_enabled", true, "Pause charging")
+            else -> Triple(null, false, null)
+        }
 
         val dir = when {
             googleDir in existProbe -> googleDir
@@ -1082,6 +1263,9 @@ object HardwareDetector {
                 hasChargeStopLevel = false,
                 hasChargeStartLevel = false,
                 fallbackCurrentLimitPath = fallbackLimit,
+                genericSuspendPath = genSuspendPath,
+                genericSuspendInvert = genSuspendInvert,
+                genericSuspendLabel = genSuspendLabel,
             )
         }
         return ChargerSpec(
@@ -1092,6 +1276,9 @@ object HardwareDetector {
             hasChargeStopLevel = "$dir/charge_stop_level" in existProbe,
             hasChargeStartLevel = "$dir/charge_start_level" in existProbe,
             fallbackCurrentLimitPath = fallbackLimit,
+            genericSuspendPath = if ("$dir/bypass_charging" in existProbe) null else genSuspendPath,
+            genericSuspendInvert = genSuspendInvert,
+            genericSuspendLabel = genSuspendLabel,
         )
     }
 

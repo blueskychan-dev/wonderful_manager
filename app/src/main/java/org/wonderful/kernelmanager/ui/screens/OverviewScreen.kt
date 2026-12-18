@@ -179,7 +179,7 @@ fun OverviewScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = if (build.isWonderfulKernel) "Wonderful Kernel" else "Stock kernel",
+                                    text = if (build.isWonderfulKernel) "Wonderful Kernel" else "Kernel",
                                     style = MaterialTheme.typography.titleLarge,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -444,8 +444,8 @@ fun OverviewScreen(
             item {
                 AlertBannerCard(
                     icon = Icons.Rounded.WarningAmber,
-                    title = "Not running Wonderful Kernel",
-                    message = "Running ${build.release}. Standard root tweaks work; Wonderful-specific voltage and charging controls are unavailable.",
+                    title = "Standard kernel mode",
+                    message = "Running ${build.release}. CPU, GPU, memory, I/O, network, charging, and VM/iDroid tuning work with root; Wonderful-only voltage, pKVM toggle, and build signing are hidden.",
                     isError = false,
                 )
             }
@@ -623,7 +623,7 @@ fun OverviewScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "Mali GPU" + (gpu.utilizationPct?.let { " ($it%)" } ?: ""),
+                                    text = hw.gpu.displayName.ifBlank { "GPU" } + (gpu.utilizationPct?.let { " ($it%)" } ?: ""),
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                 )

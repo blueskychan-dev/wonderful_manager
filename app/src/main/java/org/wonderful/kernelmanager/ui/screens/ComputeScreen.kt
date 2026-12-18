@@ -259,10 +259,11 @@ fun ComputeScreen(
                         )
                     }
 
+                    val rlGov = live?.rateLimitGov ?: "schedutil"
                     live?.schedutilRateLimitUs?.let { rate ->
                         var sliderVal by remember(rate) { mutableFloatStateOf(rate.toFloat().coerceIn(500f, 10000f)) }
                         SliderSettingRow(
-                            title = "schedutil rate limit",
+                            title = "$rlGov rate limit",
                             valueLabel = "${sliderVal.roundToInt()} us",
                             value = sliderVal,
                             valueRange = 500f..10000f,
@@ -272,7 +273,7 @@ fun ComputeScreen(
                             onValueChange = { sliderVal = (it / 500f).roundToInt() * 500f },
                             onValueChangeFinished = {
                                 onApplySysfs(
-                                    "${spec.basePath}/schedutil/rate_limit_us",
+                                    "${spec.basePath}/$rlGov/rate_limit_us",
                                     sliderVal.roundToInt().toString(),
                                     "${spec.label} rate limit",
                                 )
@@ -283,7 +284,7 @@ fun ComputeScreen(
                     live?.schedutilUpRateLimitUs?.let { rate ->
                         var upVal by remember(rate) { mutableFloatStateOf(rate.toFloat().coerceIn(0f, 10000f)) }
                         SliderSettingRow(
-                            title = "schedutil up rate limit",
+                            title = "$rlGov up rate limit",
                             valueLabel = "${upVal.roundToInt()} us",
                             value = upVal,
                             valueRange = 0f..10000f,
@@ -291,7 +292,7 @@ fun ComputeScreen(
                             enabled = state.hasRoot,
                             onValueChange = { upVal = (it / 500f).roundToInt() * 500f },
                             onValueChangeFinished = {
-                                onApplySysfs("${spec.basePath}/schedutil/up_rate_limit_us", upVal.roundToInt().toString(), "${spec.label} up rate")
+                                onApplySysfs("${spec.basePath}/$rlGov/up_rate_limit_us", upVal.roundToInt().toString(), "${spec.label} up rate")
                             },
                         )
                     }
@@ -299,7 +300,7 @@ fun ComputeScreen(
                     live?.schedutilDownRateLimitUs?.let { rate ->
                         var downVal by remember(rate) { mutableFloatStateOf(rate.toFloat().coerceIn(0f, 20000f)) }
                         SliderSettingRow(
-                            title = "schedutil down rate limit",
+                            title = "$rlGov down rate limit",
                             valueLabel = "${downVal.roundToInt()} us",
                             value = downVal,
                             valueRange = 0f..20000f,
@@ -307,7 +308,7 @@ fun ComputeScreen(
                             enabled = state.hasRoot,
                             onValueChange = { downVal = (it / 1000f).roundToInt() * 1000f },
                             onValueChangeFinished = {
-                                onApplySysfs("${spec.basePath}/schedutil/down_rate_limit_us", downVal.roundToInt().toString(), "${spec.label} down rate")
+                                onApplySysfs("${spec.basePath}/$rlGov/down_rate_limit_us", downVal.roundToInt().toString(), "${spec.label} down rate")
                             },
                         )
                     }
@@ -434,10 +435,25 @@ fun ComputeScreen(
             }
             item {
                 val gpu = snap?.gpu
-                val freqOptions = hw.gpu.availableFreqsKhz.map { it.toString() to formatKhz(it) }
-                val minNode = if (hw.gpu.backend == GpuBackend.PIXEL_MALI) "scaling_min_freq" else hw.gpu.minClockNode
-                val maxNode = if (hw.gpu.backend == GpuBackend.PIXEL_MALI) "scaling_max_freq" else hw.gpu.maxClockNode
-                val govNode = if (hw.gpu.backend == GpuBackend.PIXEL_MALI) "governor" else "dvfs_governor"
+                val mul = hw.gpu.freqWriteMultiplier.coerceAtLeast(1L)
+                val freqOptions = hw.gpu.availableFreqsKhz.map { (it * mul).toString() to formatKhz(it) }
+                val minNode = hw.gpu.minClockNode
+                val maxNode = hw.gpu.maxClockNode
+                val govNode = when (hw.gpu.backend) {
+                    GpuBackend.PIXEL_MALI, GpuBackend.GENERIC_DEVFREQ -> "governor"
+                    GpuBackend.EXYNOS_MALI -> "dvfs_governor"
+                    GpuBackend.ADRENO_KGSL -> "devfreq/governor"
+                    GpuBackend.NONE -> "governor"
+                }
+                val gpuTitle = hw.gpu.displayName.ifBlank {
+                    when (hw.gpu.backend) {
+                        GpuBackend.PIXEL_MALI -> "Pixel Mali GPU"
+                        GpuBackend.EXYNOS_MALI -> "Exynos Mali GPU"
+                        GpuBackend.ADRENO_KGSL -> "Adreno GPU"
+                        GpuBackend.GENERIC_DEVFREQ -> "GPU"
+                        GpuBackend.NONE -> "GPU"
+                    }
+                }
 
                 TonalCard {
                     Row(
@@ -445,7 +461,7 @@ fun ComputeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = if (hw.gpu.backend == GpuBackend.PIXEL_MALI) "Pixel Mali GPU" else "Exynos Mali GPU",
+                            text = gpuTitle,
                             style = MaterialTheme.typography.titleSmall,
                         )
                         Text(
@@ -596,6 +612,68 @@ fun ComputeScreen(
                             enabled = state.hasRoot,
                             onSelected = {
                                 onApplySysfs("${hw.gpu.basePath}/power_policy", it, "GPU power policy")
+                            },
+                        )
+                    }
+
+                    if (hw.gpu.hasAdrenoThrottling && gpu?.adrenoThrottling != null) {
+                        SwitchSettingRow(
+                            title = "Adreno KGSL thermal throttling",
+                            subtitle = "Disable to avoid aggressive KGSL clock drops during sustained GPU/iDroid load",
+                            checked = gpu.adrenoThrottling,
+                            enabled = state.hasRoot,
+                            onCheckedChange = { enabled ->
+                                onApplySysfs(
+                                    "${hw.gpu.basePath}/throttling",
+                                    if (enabled) "1" else "0",
+                                    "Adreno throttling",
+                                )
+                            },
+                        )
+                    }
+
+                    if (hw.gpu.hasAdrenoBoost && gpu?.adrenoBoost != null) {
+                        val boostLabels = listOf("Off", "Low", "Medium", "High")
+                        ChipSelector(
+                            label = "Adreno boost",
+                            selected = boostLabels.getOrNull(gpu.adrenoBoost) ?: gpu.adrenoBoost.toString(),
+                            options = boostLabels,
+                            enabled = state.hasRoot,
+                            onSelected = { label ->
+                                val idx = boostLabels.indexOf(label).coerceAtLeast(0)
+                                onApplySysfs("${hw.gpu.basePath}/adrenoboost", idx.toString(), "Adreno boost")
+                            },
+                        )
+                    }
+
+                    if (hw.gpu.hasAdrenoForceClk && gpu?.adrenoForceClk != null) {
+                        SwitchSettingRow(
+                            title = "Keep GPU clocks awake",
+                            subtitle = "Disables KGSL clock gating between frames (increases idle power draw)",
+                            checked = gpu.adrenoForceClk,
+                            enabled = state.hasRoot,
+                            onCheckedChange = { enabled ->
+                                onApplySysfs(
+                                    "${hw.gpu.basePath}/force_clk_on",
+                                    if (enabled) "1" else "0",
+                                    "GPU force clocks",
+                                )
+                            },
+                        )
+                    }
+
+                    if (hw.gpu.hasAdrenoForceBus && gpu?.adrenoForceBus != null) {
+                        SwitchSettingRow(
+                            title = "Keep GPU memory bus awake",
+                            subtitle = "Holds Adreno bus vote active for lower frame-time jitter",
+                            checked = gpu.adrenoForceBus,
+                            enabled = state.hasRoot,
+                            onCheckedChange = { enabled ->
+                                onApplySysfs(
+                                    "${hw.gpu.basePath}/force_bus_on",
+                                    if (enabled) "1" else "0",
+                                    "GPU force bus",
+                                )
                             },
                         )
                     }

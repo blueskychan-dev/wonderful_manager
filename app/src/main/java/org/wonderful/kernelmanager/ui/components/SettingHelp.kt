@@ -43,8 +43,8 @@ object SettingTips {
     )
 
     val gpuControl = SettingTip(
-        title = "GPU Frequency, DVFS & Shader Wake",
-        description = "Tunes Mali GPU clocks, governor, DVFS poll period (lower = faster ramp, 8-10 ms for 120 Hz), and MCU shader power-off timeout (higher keeps shader cores warm across frame gaps). Note: capacity_headroom is managed by Pixel PowerHAL/ADPF and may reset during active sessions.",
+        title = "GPU Frequency & DVFS",
+        description = "Tunes GPU min/max clocks and governor across Qualcomm Adreno (KGSL devfreq, throttling, boost), Pixel/Exynos Mali (DVFS poll period, shader power-off timeout), and generic devfreq GPUs.",
         caution = "Locking high minimum clocks continuously increases SoC heat and battery drain.",
     )
 
@@ -196,13 +196,13 @@ object SettingTips {
 
     val idroidBoost = SettingTip(
         title = "VM & emulation mode",
-        description = "Optimizes Android & kernel runtime for tiann/iDroid and AVF/KVM/QEMU VMs: disables the phantom process killer (essential for 150+ iDroid child processes), raises vm.max_map_count to 524,288, enables THP madvise (2 MB hugepages for crosvm/QEMU), tunes persistent Mali-G715 DVFS (8 ms poll, 4 ms shader wake, 467 MHz floor — cuts worst-case iDroid frame spikes ~42-55%), sets 500 us schedutil ramp, and sets kvm.halt_poll_ns to 500 us.",
-        caution = "Disabling power-efficient workqueues and keeping a 467 MHz GPU floor uses more idle power when not actively running iDroid or VMs. Toggle it off for daily standby battery life.",
+        description = "Optimizes Android & kernel runtime for tiann/iDroid and AVF/KVM/QEMU VMs: disables the phantom process killer (essential for 150+ iDroid child processes), raises vm.max_map_count to 524,288, enables THP madvise (2 MB hugepages), raises the GPU frequency floor (Mali DVFS 8 ms poll / 467 MHz on Pixel, or Adreno KGSL floor + throttling off on Snapdragon), sets 500 us walt/schedutil ramp, and sets kvm.halt_poll_ns to 500 us.",
+        caution = "Disabling power-efficient workqueues and holding a higher GPU floor uses more idle power when not actively running iDroid or VMs. Toggle it off for daily standby battery life.",
     )
 
     val vmEmulationBoost = SettingTip(
         title = "VM & emulation mode (KVM)",
-        description = "Optimizes Android & kernel runtime for KVM/QEMU virtual machines, chroots, and containers: disables Android's phantom process killer, raises vm.max_map_count to 524,288, enables THP madvise (2 MB hugepages for guest RAM), sets 500 us schedutil up-ramp, raises the Mali GPU floor, and sets kvm.halt_poll_ns to 500 us for low vCPU wakeup latency.",
+        description = "Optimizes Android & kernel runtime for KVM/QEMU virtual machines, chroots, and containers: disables Android's phantom process killer, raises vm.max_map_count to 524,288, enables THP madvise (2 MB hugepages for guest RAM), sets 500 us walt/schedutil up-ramp, raises the GPU floor, and sets kvm.halt_poll_ns to 500 us for low vCPU wakeup latency.",
         caution = "Disabling power-efficient workqueues and raising the GPU floor uses slightly more idle power when not running VMs or heavy emulation. Toggle it off for standby battery life.",
     )
 

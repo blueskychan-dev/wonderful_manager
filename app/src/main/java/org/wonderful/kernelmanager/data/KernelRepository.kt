@@ -22,6 +22,7 @@ data class ClusterLiveState(
     val schedutilRateLimitUs: Long?,
     val schedutilUpRateLimitUs: Long? = null,
     val schedutilDownRateLimitUs: Long? = null,
+    val rateLimitGov: String = "schedutil",
 )
 
 data class GpuLiveState(
@@ -39,6 +40,10 @@ data class GpuLiveState(
     val idleHysteresisUs: Int? = null,
     val highspeedClockKhz: Long? = null,
     val highspeedLoad: Int? = null,
+    val adrenoThrottling: Boolean? = null,
+    val adrenoBoost: Int? = null,
+    val adrenoForceClk: Boolean? = null,
+    val adrenoForceBus: Boolean? = null,
 )
 
 data class OdpmRailPower(
@@ -115,6 +120,8 @@ data class BatteryLiveState(
     val adapterVoltageMv: Int?,
     val adapterCurrentMa: Int?,
     val adapterMaxWatts: Float?,
+    val genericSuspended: Boolean? = null,
+    val fallbackCurrentLimitMa: Int? = null,
 )
 
 data class ThermalReading(
@@ -263,15 +270,26 @@ enum class TuningProfile(val title: String, val subtitle: String) {
     PERFORMANCE("Performance", "Fast 1 ms schedutil, elevated MIF/DSU/GPU floors & 10 ms Mali DVFS"),
     GAMING("Gaming & VM", "High CPU/GPU/MIF/DSU floors, 8 ms Mali DVFS, Relaxed thermals & iDroid/KVM flags");
 
-    fun subtitleFor(soc: SocFamily): String = if (soc == SocFamily.EXYNOS_9810) {
-        when (this) {
+    fun subtitleFor(soc: SocFamily): String = when (soc) {
+        SocFamily.EXYNOS_9810 -> when (this) {
             BATTERY -> "Lowest A55 idle floor, gentle M3 & Mali-G72 cap, stock MIF & Stock Exynos TMU"
             BALANCED -> "Balanced A55/M3 clocks, unlocked Mali-G72 DVFS, BBR + fq & Stock Exynos TMU"
             PERFORMANCE -> "Fast 1 ms schedutil, elevated MIF/Mali-G72 floors & Stock Exynos TMU"
             GAMING -> "High A55/M3/Mali-G72/MIF floors, Relaxed Exynos IPA thermals & KVM/THP flags"
         }
-    } else {
-        subtitle
+        SocFamily.SNAPDRAGON -> when (this) {
+            BATTERY -> "Lowest CPU/Adreno idle floors, gentle big/prime cap & power-efficient workqueues"
+            BALANCED -> "Stock CPU/Adreno range, responsive walt/schedutil, BBR + fq & MGLRU"
+            PERFORMANCE -> "Fast 1 ms walt/schedutil ramp, elevated Adreno floor & high I/O affinity"
+            GAMING -> "High CPU/Adreno floors, KGSL throttling off, fast 0.5 ms ramp & iDroid/VM flags"
+        }
+        SocFamily.MEDIATEK, SocFamily.GENERIC -> when (this) {
+            BATTERY -> "Lowest CPU/GPU idle floors, gentle big-core cap & power-efficient workqueues"
+            BALANCED -> "Stock CPU/GPU range, balanced governor ramp, BBR + fq & MGLRU"
+            PERFORMANCE -> "Fast 1 ms governor ramp, elevated GPU floor & high I/O affinity"
+            GAMING -> "High CPU/GPU floors, fast 0.5 ms ramp, THP madvise & iDroid/VM flags"
+        }
+        SocFamily.TENSOR_G4, SocFamily.TENSOR_LEGACY -> subtitle
     }
 }
 
@@ -303,6 +321,10 @@ class KernelRepository(
             paths += "${c.basePath}/schedutil/rate_limit_us"
             paths += "${c.basePath}/schedutil/up_rate_limit_us"
             paths += "${c.basePath}/schedutil/down_rate_limit_us"
+            if ("walt" in c.availableGovernors) {
+                paths += "${c.basePath}/walt/up_rate_limit_us"
+                paths += "${c.basePath}/walt/down_rate_limit_us"
+            }
         }
 
         when (profile.gpu.backend) {
@@ -330,6 +352,25 @@ class KernelRepository(
                 if (profile.gpu.hasPowerPolicy) paths += "$g/power_policy"
                 if (profile.gpu.hasHighspeedClock) paths += "$g/highspeed_clock"
                 if (profile.gpu.hasHighspeedLoad) paths += "$g/highspeed_load"
+            }
+            GpuBackend.ADRENO_KGSL -> {
+                val g = profile.gpu.basePath
+                paths += "$g/devfreq/cur_freq"
+                paths += "$g/devfreq/min_freq"
+                paths += "$g/devfreq/max_freq"
+                paths += "$g/devfreq/governor"
+                if (profile.gpu.hasAdrenoBusyPct) paths += "$g/gpu_busy_percentage"
+                if (profile.gpu.hasAdrenoThrottling) paths += "$g/throttling"
+                if (profile.gpu.hasAdrenoBoost) paths += "$g/adrenoboost"
+                if (profile.gpu.hasAdrenoForceClk) paths += "$g/force_clk_on"
+                if (profile.gpu.hasAdrenoForceBus) paths += "$g/force_bus_on"
+            }
+            GpuBackend.GENERIC_DEVFREQ -> {
+                val g = profile.gpu.basePath
+                paths += "$g/cur_freq"
+                paths += "$g/min_freq"
+                paths += "$g/max_freq"
+                paths += "$g/governor"
             }
             GpuBackend.NONE -> Unit
         }
@@ -377,6 +418,10 @@ class KernelRepository(
             if (profile.charger.hasChargeStopLevel) paths += "$cdir/charge_stop_level"
             if (profile.charger.hasChargeStartLevel) paths += "$cdir/charge_start_level"
             paths += "$cdir/charging_type"
+        }
+        profile.charger.genericSuspendPath?.let { paths += it }
+        if (!profile.charger.hasChargeCurrentLimit) {
+            profile.charger.fallbackCurrentLimitPath?.let { paths += it }
         }
 
         paths += listOf(
@@ -498,15 +543,23 @@ class KernelRepository(
         val data = RootShell.readFiles(paths, multilinePaths = multiline)
 
         val clusterStates = profile.clusters.map { c ->
+            val gov = data["${c.basePath}/scaling_governor"] ?: "unknown"
+            val waltUp = data["${c.basePath}/walt/up_rate_limit_us"]?.toLongOrNull()
+            val waltDown = data["${c.basePath}/walt/down_rate_limit_us"]?.toLongOrNull()
+            val suRate = data["${c.basePath}/schedutil/rate_limit_us"]?.toLongOrNull()
+            val suUp = data["${c.basePath}/schedutil/up_rate_limit_us"]?.toLongOrNull()
+            val suDown = data["${c.basePath}/schedutil/down_rate_limit_us"]?.toLongOrNull()
+            val useWalt = gov == "walt" || (suRate == null && suUp == null && suDown == null && (waltUp != null || waltDown != null))
             ClusterLiveState(
                 policyId = c.policyId,
                 curKhz = data["${c.basePath}/scaling_cur_freq"]?.toLongOrNull() ?: 0L,
                 minKhz = data["${c.basePath}/scaling_min_freq"]?.toLongOrNull() ?: 0L,
                 maxKhz = data["${c.basePath}/scaling_max_freq"]?.toLongOrNull() ?: 0L,
-                governor = data["${c.basePath}/scaling_governor"] ?: "unknown",
-                schedutilRateLimitUs = data["${c.basePath}/schedutil/rate_limit_us"]?.toLongOrNull(),
-                schedutilUpRateLimitUs = data["${c.basePath}/schedutil/up_rate_limit_us"]?.toLongOrNull(),
-                schedutilDownRateLimitUs = data["${c.basePath}/schedutil/down_rate_limit_us"]?.toLongOrNull(),
+                governor = gov,
+                schedutilRateLimitUs = if (useWalt) null else suRate,
+                schedutilUpRateLimitUs = if (useWalt) waltUp else suUp,
+                schedutilDownRateLimitUs = if (useWalt) waltDown else suDown,
+                rateLimitGov = if (useWalt) "walt" else "schedutil",
             )
         }
 
@@ -556,6 +609,43 @@ class KernelRepository(
                     availablePowerPolicies = polAvail,
                     highspeedClockKhz = data["$g/highspeed_clock"]?.toLongOrNull(),
                     highspeedLoad = data["$g/highspeed_load"]?.toIntOrNull(),
+                )
+            }
+            GpuBackend.ADRENO_KGSL -> {
+                val g = profile.gpu.basePath
+                val div = profile.gpu.freqWriteMultiplier.coerceAtLeast(1L)
+                fun toKhz(raw: String?): Long = (raw?.toLongOrNull() ?: 0L) / div
+                val busyPct = data["$g/gpu_busy_percentage"]
+                    ?.trim()
+                    ?.takeWhile { it.isDigit() }
+                    ?.toIntOrNull()
+                    ?.coerceIn(0, 100)
+                GpuLiveState(
+                    curKhz = toKhz(data["$g/devfreq/cur_freq"]),
+                    minKhz = toKhz(data["$g/devfreq/min_freq"]),
+                    maxKhz = toKhz(data["$g/devfreq/max_freq"]),
+                    governor = data["$g/devfreq/governor"]?.trim()?.takeIf { it.isNotEmpty() } ?: "unknown",
+                    utilizationPct = busyPct,
+                    headroom = null,
+                    powerPolicy = null,
+                    adrenoThrottling = parseBool01(data["$g/throttling"]),
+                    adrenoBoost = data["$g/adrenoboost"]?.trim()?.toIntOrNull(),
+                    adrenoForceClk = parseBool01(data["$g/force_clk_on"]),
+                    adrenoForceBus = parseBool01(data["$g/force_bus_on"]),
+                )
+            }
+            GpuBackend.GENERIC_DEVFREQ -> {
+                val g = profile.gpu.basePath
+                val div = profile.gpu.freqWriteMultiplier.coerceAtLeast(1L)
+                fun toKhz(raw: String?): Long = (raw?.toLongOrNull() ?: 0L) / div
+                GpuLiveState(
+                    curKhz = toKhz(data["$g/cur_freq"]),
+                    minKhz = toKhz(data["$g/min_freq"]),
+                    maxKhz = toKhz(data["$g/max_freq"]),
+                    governor = data["$g/governor"]?.trim()?.takeIf { it.isNotEmpty() } ?: "unknown",
+                    utilizationPct = null,
+                    headroom = null,
+                    powerPolicy = null,
                 )
             }
             GpuBackend.NONE -> null
@@ -941,6 +1031,19 @@ class KernelRepository(
         val usbType = cdir?.let { data["$it/charging_type"]?.takeIf { s -> s.isNotBlank() && s != "Unknown" } }
             ?: parseBracketSelection(data["/sys/class/power_supply/usb/usb_type"]).first?.takeIf { it != "Unknown" }
 
+        val genericSuspended = profile.charger.genericSuspendPath?.let { p ->
+            parseBool01(data[p])?.let { raw -> if (profile.charger.genericSuspendInvert) !raw else raw }
+        }
+        val fallbackLimitMa = if (!profile.charger.hasChargeCurrentLimit) {
+            profile.charger.fallbackCurrentLimitPath?.let { p ->
+                data[p]?.toLongOrNull()?.takeIf { it > 0L }?.let { raw ->
+                    if (raw > 20_000L) (raw / 1000L).toInt() else raw.toInt()
+                }
+            }
+        } else {
+            null
+        }
+
         return BatteryLiveState(
             capacityPct = sysCap ?: apiCap ?: 0,
             tempC = sysTemp ?: apiTemp ?: 0f,
@@ -957,6 +1060,8 @@ class KernelRepository(
             adapterVoltageMv = usbVMv,
             adapterCurrentMa = usbIMa,
             adapterMaxWatts = usbMaxW,
+            genericSuspended = genericSuspended,
+            fallbackCurrentLimitMa = fallbackLimitMa,
         )
     }
 
@@ -1128,33 +1233,61 @@ class KernelRepository(
                 cmds.appendLine("echo 500 > ${RootShell.shellQuote("${c.basePath}/schedutil/rate_limit_us")} 2>/dev/null || true")
                 cmds.appendLine("echo 500 > ${RootShell.shellQuote("${c.basePath}/schedutil/up_rate_limit_us")} 2>/dev/null || true")
                 cmds.appendLine("echo 5000 > ${RootShell.shellQuote("${c.basePath}/schedutil/down_rate_limit_us")} 2>/dev/null || true")
+                if ("walt" in c.availableGovernors) {
+                    cmds.appendLine("echo 500 > ${RootShell.shellQuote("${c.basePath}/walt/up_rate_limit_us")} 2>/dev/null || true")
+                    cmds.appendLine("echo 5000 > ${RootShell.shellQuote("${c.basePath}/walt/down_rate_limit_us")} 2>/dev/null || true")
+                }
             }
-            if (profile.gpu.backend == GpuBackend.PIXEL_MALI) {
-                val g = profile.gpu.basePath
-                if (profile.gpu.hasDvfsPeriod) {
-                    cmds.appendLine("echo 8 > ${RootShell.shellQuote("$g/dvfs_period")} 2>/dev/null || true")
+            when (profile.gpu.backend) {
+                GpuBackend.PIXEL_MALI -> {
+                    val g = profile.gpu.basePath
+                    if (profile.gpu.hasDvfsPeriod) {
+                        cmds.appendLine("echo 8 > ${RootShell.shellQuote("$g/dvfs_period")} 2>/dev/null || true")
+                    }
+                    if (profile.gpu.hasShaderPwroffTimeout) {
+                        cmds.appendLine("echo 4000 > ${RootShell.shellQuote("$g/mcu_shader_pwroff_timeout")} 2>/dev/null || true")
+                    }
+                    if (profile.gpu.hasIdleHysteresis) {
+                        cmds.appendLine("echo 4000 > ${RootShell.shellQuote("$g/idle_hysteresis_time")} 2>/dev/null || true")
+                    }
+                    val floorKhz = profile.gpu.availableFreqsKhz.firstOrNull { it >= 467000L }
+                        ?: profile.gpu.availableFreqsKhz.getOrNull(profile.gpu.availableFreqsKhz.size / 3)
+                    if (floorKhz != null) {
+                        cmds.appendLine("echo $floorKhz > ${RootShell.shellQuote("$g/scaling_min_freq")} 2>/dev/null || true")
+                    }
                 }
-                if (profile.gpu.hasShaderPwroffTimeout) {
-                    cmds.appendLine("echo 4000 > ${RootShell.shellQuote("$g/mcu_shader_pwroff_timeout")} 2>/dev/null || true")
+                GpuBackend.EXYNOS_MALI -> {
+                    val g = profile.gpu.basePath
+                    val floorKhz = profile.gpu.availableFreqsKhz.firstOrNull { it >= 338000L }
+                        ?: profile.gpu.availableFreqsKhz.getOrNull(1)
+                    if (floorKhz != null) {
+                        cmds.appendLine("echo $floorKhz > ${RootShell.shellQuote("$g/${profile.gpu.minClockNode}")} 2>/dev/null || true")
+                    }
+                    if (profile.gpu.hasHighspeedLoad) {
+                        cmds.appendLine("echo 75 > ${RootShell.shellQuote("$g/highspeed_load")} 2>/dev/null || true")
+                    }
                 }
-                if (profile.gpu.hasIdleHysteresis) {
-                    cmds.appendLine("echo 4000 > ${RootShell.shellQuote("$g/idle_hysteresis_time")} 2>/dev/null || true")
+                GpuBackend.ADRENO_KGSL -> {
+                    val g = profile.gpu.basePath
+                    val mul = profile.gpu.freqWriteMultiplier.coerceAtLeast(1L)
+                    val floorKhz = profile.gpu.availableFreqsKhz.firstOrNull { it >= 450000L }
+                        ?: profile.gpu.availableFreqsKhz.getOrNull(profile.gpu.availableFreqsKhz.size / 3)
+                    if (floorKhz != null) {
+                        cmds.appendLine("echo ${floorKhz * mul} > ${RootShell.shellQuote("$g/devfreq/min_freq")} 2>/dev/null || true")
+                    }
+                    if (profile.gpu.hasAdrenoThrottling) {
+                        cmds.appendLine("echo 0 > ${RootShell.shellQuote("$g/throttling")} 2>/dev/null || true")
+                    }
                 }
-                val floorKhz = profile.gpu.availableFreqsKhz.firstOrNull { it >= 467000L }
-                    ?: profile.gpu.availableFreqsKhz.getOrNull(profile.gpu.availableFreqsKhz.size / 3)
-                if (floorKhz != null) {
-                    cmds.appendLine("echo $floorKhz > ${RootShell.shellQuote("$g/scaling_min_freq")} 2>/dev/null || true")
+                GpuBackend.GENERIC_DEVFREQ -> {
+                    val g = profile.gpu.basePath
+                    val mul = profile.gpu.freqWriteMultiplier.coerceAtLeast(1L)
+                    val floorKhz = profile.gpu.availableFreqsKhz.getOrNull(profile.gpu.availableFreqsKhz.size / 3)
+                    if (floorKhz != null) {
+                        cmds.appendLine("echo ${floorKhz * mul} > ${RootShell.shellQuote("$g/min_freq")} 2>/dev/null || true")
+                    }
                 }
-            } else if (profile.gpu.backend == GpuBackend.EXYNOS_MALI) {
-                val g = profile.gpu.basePath
-                val floorKhz = profile.gpu.availableFreqsKhz.firstOrNull { it >= 338000L }
-                    ?: profile.gpu.availableFreqsKhz.getOrNull(1)
-                if (floorKhz != null) {
-                    cmds.appendLine("echo $floorKhz > ${RootShell.shellQuote("$g/${profile.gpu.minClockNode}")} 2>/dev/null || true")
-                }
-                if (profile.gpu.hasHighspeedLoad) {
-                    cmds.appendLine("echo 75 > ${RootShell.shellQuote("$g/highspeed_load")} 2>/dev/null || true")
-                }
+                GpuBackend.NONE -> Unit
             }
             if (profile.features.virtualization.hasKvmHaltPoll) {
                 cmds.appendLine("echo 500000 > /sys/module/kvm/parameters/halt_poll_ns 2>/dev/null || true")
@@ -1174,30 +1307,55 @@ class KernelRepository(
                 cmds.appendLine("echo 2000 > ${RootShell.shellQuote("${c.basePath}/schedutil/rate_limit_us")} 2>/dev/null || true")
                 cmds.appendLine("echo 2000 > ${RootShell.shellQuote("${c.basePath}/schedutil/up_rate_limit_us")} 2>/dev/null || true")
                 cmds.appendLine("echo 5000 > ${RootShell.shellQuote("${c.basePath}/schedutil/down_rate_limit_us")} 2>/dev/null || true")
+                if ("walt" in c.availableGovernors) {
+                    cmds.appendLine("echo 2000 > ${RootShell.shellQuote("${c.basePath}/walt/up_rate_limit_us")} 2>/dev/null || true")
+                    cmds.appendLine("echo 5000 > ${RootShell.shellQuote("${c.basePath}/walt/down_rate_limit_us")} 2>/dev/null || true")
+                }
             }
-            if (profile.gpu.backend == GpuBackend.PIXEL_MALI) {
-                val g = profile.gpu.basePath
-                if (profile.gpu.hasDvfsPeriod) {
-                    cmds.appendLine("echo 20 > ${RootShell.shellQuote("$g/dvfs_period")} 2>/dev/null || true")
+            when (profile.gpu.backend) {
+                GpuBackend.PIXEL_MALI -> {
+                    val g = profile.gpu.basePath
+                    if (profile.gpu.hasDvfsPeriod) {
+                        cmds.appendLine("echo 20 > ${RootShell.shellQuote("$g/dvfs_period")} 2>/dev/null || true")
+                    }
+                    if (profile.gpu.hasShaderPwroffTimeout) {
+                        cmds.appendLine("echo 800 > ${RootShell.shellQuote("$g/mcu_shader_pwroff_timeout")} 2>/dev/null || true")
+                    }
+                    if (profile.gpu.hasIdleHysteresis) {
+                        cmds.appendLine("echo 1000 > ${RootShell.shellQuote("$g/idle_hysteresis_time")} 2>/dev/null || true")
+                    }
+                    profile.gpu.availableFreqsKhz.firstOrNull()?.let { minKhz ->
+                        cmds.appendLine("echo $minKhz > ${RootShell.shellQuote("$g/scaling_min_freq")} 2>/dev/null || true")
+                    }
                 }
-                if (profile.gpu.hasShaderPwroffTimeout) {
-                    cmds.appendLine("echo 800 > ${RootShell.shellQuote("$g/mcu_shader_pwroff_timeout")} 2>/dev/null || true")
+                GpuBackend.EXYNOS_MALI -> {
+                    val g = profile.gpu.basePath
+                    val unlockMin = if (profile.gpu.minClockNode == "dvfs_min_lock") "0" else profile.gpu.availableFreqsKhz.firstOrNull()?.toString()
+                    if (unlockMin != null) {
+                        cmds.appendLine("echo $unlockMin > ${RootShell.shellQuote("$g/${profile.gpu.minClockNode}")} 2>/dev/null || true")
+                    }
+                    if (profile.gpu.hasHighspeedLoad) {
+                        cmds.appendLine("echo 98 > ${RootShell.shellQuote("$g/highspeed_load")} 2>/dev/null || true")
+                    }
                 }
-                if (profile.gpu.hasIdleHysteresis) {
-                    cmds.appendLine("echo 1000 > ${RootShell.shellQuote("$g/idle_hysteresis_time")} 2>/dev/null || true")
+                GpuBackend.ADRENO_KGSL -> {
+                    val g = profile.gpu.basePath
+                    val mul = profile.gpu.freqWriteMultiplier.coerceAtLeast(1L)
+                    profile.gpu.availableFreqsKhz.firstOrNull()?.let { minKhz ->
+                        cmds.appendLine("echo ${minKhz * mul} > ${RootShell.shellQuote("$g/devfreq/min_freq")} 2>/dev/null || true")
+                    }
+                    if (profile.gpu.hasAdrenoThrottling) {
+                        cmds.appendLine("echo 1 > ${RootShell.shellQuote("$g/throttling")} 2>/dev/null || true")
+                    }
                 }
-                profile.gpu.availableFreqsKhz.firstOrNull()?.let { minKhz ->
-                    cmds.appendLine("echo $minKhz > ${RootShell.shellQuote("$g/scaling_min_freq")} 2>/dev/null || true")
+                GpuBackend.GENERIC_DEVFREQ -> {
+                    val g = profile.gpu.basePath
+                    val mul = profile.gpu.freqWriteMultiplier.coerceAtLeast(1L)
+                    profile.gpu.availableFreqsKhz.firstOrNull()?.let { minKhz ->
+                        cmds.appendLine("echo ${minKhz * mul} > ${RootShell.shellQuote("$g/min_freq")} 2>/dev/null || true")
+                    }
                 }
-            } else if (profile.gpu.backend == GpuBackend.EXYNOS_MALI) {
-                val g = profile.gpu.basePath
-                val unlockMin = if (profile.gpu.minClockNode == "dvfs_min_lock") "0" else profile.gpu.availableFreqsKhz.firstOrNull()?.toString()
-                if (unlockMin != null) {
-                    cmds.appendLine("echo $unlockMin > ${RootShell.shellQuote("$g/${profile.gpu.minClockNode}")} 2>/dev/null || true")
-                }
-                if (profile.gpu.hasHighspeedLoad) {
-                    cmds.appendLine("echo 98 > ${RootShell.shellQuote("$g/highspeed_load")} 2>/dev/null || true")
-                }
+                GpuBackend.NONE -> Unit
             }
             if (profile.features.virtualization.hasKvmHaltPoll) {
                 cmds.appendLine("echo 200000 > /sys/module/kvm/parameters/halt_poll_ns 2>/dev/null || true")
@@ -1583,10 +1741,33 @@ class KernelRepository(
             return bus.availableFreqsHz.firstOrNull { it >= target } ?: bus.availableFreqsHz.lastOrNull()
         }
 
+        fun writeClusterGovRates(
+            c: org.wonderful.kernelmanager.hardware.CpuClusterSpec,
+            rateUs: String,
+            upUs: String,
+            downUs: String,
+        ) {
+            when {
+                "walt" in c.availableGovernors -> {
+                    writes += "${c.basePath}/scaling_governor" to "walt"
+                    writes += "${c.basePath}/walt/up_rate_limit_us" to upUs
+                    writes += "${c.basePath}/walt/down_rate_limit_us" to downUs
+                }
+                "schedutil" in c.availableGovernors -> {
+                    writes += "${c.basePath}/scaling_governor" to "schedutil"
+                    writes += "${c.basePath}/schedutil/rate_limit_us" to rateUs
+                    writes += "${c.basePath}/schedutil/up_rate_limit_us" to upUs
+                    writes += "${c.basePath}/schedutil/down_rate_limit_us" to downUs
+                }
+            }
+        }
+
+        val gpuMul = profile.gpu.freqWriteMultiplier.coerceAtLeast(1L)
+
         val targetThermal = when (preset) {
             TuningProfile.BALANCED -> {
                 for ((idx, c) in profile.clusters.withIndex()) {
-                    val minFreq = if (idx == 0) {
+                    val minFreq = if (idx == 0 && profile.socFamily == SocFamily.TENSOR_G4) {
                         // Keep stock 820 MHz Little floor on Balanced when unlocked 324 MHz exists.
                         c.availableFreqsKhz.firstOrNull { it >= 800_000L } ?: c.availableFreqsKhz.firstOrNull()
                     } else {
@@ -1594,33 +1775,50 @@ class KernelRepository(
                     }
                     minFreq?.let { writes += "${c.basePath}/scaling_min_freq" to it.toString() }
                     c.availableFreqsKhz.lastOrNull()?.let { writes += "${c.basePath}/scaling_max_freq" to it.toString() }
-                    if ("schedutil" in c.availableGovernors) {
-                        writes += "${c.basePath}/scaling_governor" to "schedutil"
-                        writes += "${c.basePath}/schedutil/rate_limit_us" to "2000"
-                        writes += "${c.basePath}/schedutil/up_rate_limit_us" to "2000"
-                        writes += "${c.basePath}/schedutil/down_rate_limit_us" to "5000"
-                    }
+                    writeClusterGovRates(c, "2000", "2000", "5000")
                 }
-                if (profile.gpu.backend == GpuBackend.PIXEL_MALI) {
-                    profile.gpu.availableFreqsKhz.firstOrNull()?.let {
-                        writes += "${profile.gpu.basePath}/scaling_min_freq" to it.toString()
+                when (profile.gpu.backend) {
+                    GpuBackend.PIXEL_MALI -> {
+                        profile.gpu.availableFreqsKhz.firstOrNull()?.let {
+                            writes += "${profile.gpu.basePath}/scaling_min_freq" to it.toString()
+                        }
+                        profile.gpu.availableFreqsKhz.lastOrNull()?.let {
+                            writes += "${profile.gpu.basePath}/scaling_max_freq" to it.toString()
+                        }
+                        if (profile.gpu.hasDvfsPeriod) writes += "${profile.gpu.basePath}/dvfs_period" to "20"
+                        if (profile.gpu.hasShaderPwroffTimeout) writes += "${profile.gpu.basePath}/mcu_shader_pwroff_timeout" to "800"
+                        if (profile.gpu.hasIdleHysteresis) writes += "${profile.gpu.basePath}/idle_hysteresis_time" to "1000"
                     }
-                    profile.gpu.availableFreqsKhz.lastOrNull()?.let {
-                        writes += "${profile.gpu.basePath}/scaling_max_freq" to it.toString()
+                    GpuBackend.EXYNOS_MALI -> {
+                        val unlockMin = if (profile.gpu.minClockNode == "dvfs_min_lock") "0" else profile.gpu.availableFreqsKhz.firstOrNull()?.toString()
+                        val unlockMax = if (profile.gpu.maxClockNode == "dvfs_max_lock") "0" else profile.gpu.availableFreqsKhz.lastOrNull()?.toString()
+                        unlockMin?.let { writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to it }
+                        unlockMax?.let { writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to it }
+                        if (profile.gpu.hasHighspeedClock) writes += "${profile.gpu.basePath}/highspeed_clock" to "455000"
+                        if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "75"
+                        writes += "/dev/stune/top-app/schedtune.prefer_idle" to "1"
+                        writes += "/dev/stune/top-app/schedtune.boost" to "5"
+                        writes += "/dev/stune/foreground/schedtune.prefer_idle" to "1"
                     }
-                    if (profile.gpu.hasDvfsPeriod) writes += "${profile.gpu.basePath}/dvfs_period" to "20"
-                    if (profile.gpu.hasShaderPwroffTimeout) writes += "${profile.gpu.basePath}/mcu_shader_pwroff_timeout" to "800"
-                    if (profile.gpu.hasIdleHysteresis) writes += "${profile.gpu.basePath}/idle_hysteresis_time" to "1000"
-                } else if (profile.gpu.backend == GpuBackend.EXYNOS_MALI) {
-                    val unlockMin = if (profile.gpu.minClockNode == "dvfs_min_lock") "0" else profile.gpu.availableFreqsKhz.firstOrNull()?.toString()
-                    val unlockMax = if (profile.gpu.maxClockNode == "dvfs_max_lock") "0" else profile.gpu.availableFreqsKhz.lastOrNull()?.toString()
-                    unlockMin?.let { writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to it }
-                    unlockMax?.let { writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to it }
-                    if (profile.gpu.hasHighspeedClock) writes += "${profile.gpu.basePath}/highspeed_clock" to "455000"
-                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "75"
-                    writes += "/dev/stune/top-app/schedtune.prefer_idle" to "1"
-                    writes += "/dev/stune/top-app/schedtune.boost" to "5"
-                    writes += "/dev/stune/foreground/schedtune.prefer_idle" to "1"
+                    GpuBackend.ADRENO_KGSL -> {
+                        profile.gpu.availableFreqsKhz.firstOrNull()?.let {
+                            writes += "${profile.gpu.basePath}/devfreq/min_freq" to (it * gpuMul).toString()
+                        }
+                        profile.gpu.availableFreqsKhz.lastOrNull()?.let {
+                            writes += "${profile.gpu.basePath}/devfreq/max_freq" to (it * gpuMul).toString()
+                        }
+                        if (profile.gpu.hasAdrenoThrottling) writes += "${profile.gpu.basePath}/throttling" to "1"
+                        if (profile.gpu.hasAdrenoBoost) writes += "${profile.gpu.basePath}/adrenoboost" to "0"
+                    }
+                    GpuBackend.GENERIC_DEVFREQ -> {
+                        profile.gpu.availableFreqsKhz.firstOrNull()?.let {
+                            writes += "${profile.gpu.basePath}/min_freq" to (it * gpuMul).toString()
+                        }
+                        profile.gpu.availableFreqsKhz.lastOrNull()?.let {
+                            writes += "${profile.gpu.basePath}/max_freq" to (it * gpuMul).toString()
+                        }
+                    }
+                    GpuBackend.NONE -> Unit
                 }
                 for (bus in listOfNotNull(mifBus, dsuBus, bciBus)) {
                     bus.availableFreqsHz.firstOrNull()?.let { writes += "${bus.basePath}/${bus.minFreqNode}" to it.toString() }
@@ -1652,29 +1850,40 @@ class KernelRepository(
                     c.availableFreqsKhz.getOrNull(capIdx)?.let {
                         writes += "${c.basePath}/scaling_max_freq" to it.toString()
                     }
-                    if ("schedutil" in c.availableGovernors) {
-                        writes += "${c.basePath}/scaling_governor" to "schedutil"
-                        writes += "${c.basePath}/schedutil/rate_limit_us" to "4000"
-                        writes += "${c.basePath}/schedutil/up_rate_limit_us" to "4000"
-                        writes += "${c.basePath}/schedutil/down_rate_limit_us" to "2000"
-                    }
+                    writeClusterGovRates(c, "4000", "4000", "2000")
                 }
-                if (profile.gpu.backend == GpuBackend.PIXEL_MALI && profile.gpu.availableFreqsKhz.size > 4) {
-                    val cap = profile.gpu.availableFreqsKhz[(profile.gpu.availableFreqsKhz.size * 3) / 4]
-                    writes += "${profile.gpu.basePath}/scaling_min_freq" to profile.gpu.availableFreqsKhz.first().toString()
-                    writes += "${profile.gpu.basePath}/scaling_max_freq" to cap.toString()
-                    if (profile.gpu.hasDvfsPeriod) writes += "${profile.gpu.basePath}/dvfs_period" to "20"
-                    if (profile.gpu.hasShaderPwroffTimeout) writes += "${profile.gpu.basePath}/mcu_shader_pwroff_timeout" to "800"
-                } else if (profile.gpu.backend == GpuBackend.EXYNOS_MALI && profile.gpu.availableFreqsKhz.size > 3) {
-                    val unlockMin = if (profile.gpu.minClockNode == "dvfs_min_lock") "0" else profile.gpu.availableFreqsKhz.first().toString()
-                    val cap = profile.gpu.availableFreqsKhz[(profile.gpu.availableFreqsKhz.size * 3) / 4]
-                    writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to unlockMin
-                    writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to cap.toString()
-                    if (profile.gpu.hasHighspeedClock) writes += "${profile.gpu.basePath}/highspeed_clock" to "338000"
-                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "85"
-                    writes += "/dev/stune/top-app/schedtune.prefer_idle" to "0"
-                    writes += "/dev/stune/top-app/schedtune.boost" to "0"
-                    writes += "/dev/stune/foreground/schedtune.prefer_idle" to "0"
+                when (profile.gpu.backend) {
+                    GpuBackend.PIXEL_MALI -> if (profile.gpu.availableFreqsKhz.size > 4) {
+                        val cap = profile.gpu.availableFreqsKhz[(profile.gpu.availableFreqsKhz.size * 3) / 4]
+                        writes += "${profile.gpu.basePath}/scaling_min_freq" to profile.gpu.availableFreqsKhz.first().toString()
+                        writes += "${profile.gpu.basePath}/scaling_max_freq" to cap.toString()
+                        if (profile.gpu.hasDvfsPeriod) writes += "${profile.gpu.basePath}/dvfs_period" to "20"
+                        if (profile.gpu.hasShaderPwroffTimeout) writes += "${profile.gpu.basePath}/mcu_shader_pwroff_timeout" to "800"
+                    }
+                    GpuBackend.EXYNOS_MALI -> if (profile.gpu.availableFreqsKhz.size > 3) {
+                        val unlockMin = if (profile.gpu.minClockNode == "dvfs_min_lock") "0" else profile.gpu.availableFreqsKhz.first().toString()
+                        val cap = profile.gpu.availableFreqsKhz[(profile.gpu.availableFreqsKhz.size * 3) / 4]
+                        writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to unlockMin
+                        writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to cap.toString()
+                        if (profile.gpu.hasHighspeedClock) writes += "${profile.gpu.basePath}/highspeed_clock" to "338000"
+                        if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "85"
+                        writes += "/dev/stune/top-app/schedtune.prefer_idle" to "0"
+                        writes += "/dev/stune/top-app/schedtune.boost" to "0"
+                        writes += "/dev/stune/foreground/schedtune.prefer_idle" to "0"
+                    }
+                    GpuBackend.ADRENO_KGSL -> if (profile.gpu.availableFreqsKhz.size > 3) {
+                        val cap = profile.gpu.availableFreqsKhz[(profile.gpu.availableFreqsKhz.size * 3) / 4]
+                        writes += "${profile.gpu.basePath}/devfreq/min_freq" to (profile.gpu.availableFreqsKhz.first() * gpuMul).toString()
+                        writes += "${profile.gpu.basePath}/devfreq/max_freq" to (cap * gpuMul).toString()
+                        if (profile.gpu.hasAdrenoThrottling) writes += "${profile.gpu.basePath}/throttling" to "1"
+                        if (profile.gpu.hasAdrenoBoost) writes += "${profile.gpu.basePath}/adrenoboost" to "0"
+                    }
+                    GpuBackend.GENERIC_DEVFREQ -> if (profile.gpu.availableFreqsKhz.size > 3) {
+                        val cap = profile.gpu.availableFreqsKhz[(profile.gpu.availableFreqsKhz.size * 3) / 4]
+                        writes += "${profile.gpu.basePath}/min_freq" to (profile.gpu.availableFreqsKhz.first() * gpuMul).toString()
+                        writes += "${profile.gpu.basePath}/max_freq" to (cap * gpuMul).toString()
+                    }
+                    GpuBackend.NONE -> Unit
                 }
                 for (bus in listOfNotNull(mifBus, dsuBus, bciBus)) {
                     bus.availableFreqsHz.firstOrNull()?.let { writes += "${bus.basePath}/${bus.minFreqNode}" to it.toString() }
@@ -1696,33 +1905,45 @@ class KernelRepository(
                     }
                     minFreq?.let { writes += "${c.basePath}/scaling_min_freq" to it.toString() }
                     c.availableFreqsKhz.lastOrNull()?.let { writes += "${c.basePath}/scaling_max_freq" to it.toString() }
-                    if ("schedutil" in c.availableGovernors) {
-                        writes += "${c.basePath}/scaling_governor" to "schedutil"
-                        writes += "${c.basePath}/schedutil/rate_limit_us" to "1000"
-                        writes += "${c.basePath}/schedutil/up_rate_limit_us" to "1000"
-                        writes += "${c.basePath}/schedutil/down_rate_limit_us" to "5000"
-                    }
+                    writeClusterGovRates(c, "1000", "1000", "5000")
                 }
-                if (profile.gpu.backend == GpuBackend.PIXEL_MALI) {
-                    val gpuFloor = profile.gpu.availableFreqsKhz.firstOrNull { it >= 302_000L }
-                        ?: profile.gpu.availableFreqsKhz.firstOrNull()
-                    gpuFloor?.let { writes += "${profile.gpu.basePath}/scaling_min_freq" to it.toString() }
-                    profile.gpu.availableFreqsKhz.lastOrNull()?.let {
-                        writes += "${profile.gpu.basePath}/scaling_max_freq" to it.toString()
+                when (profile.gpu.backend) {
+                    GpuBackend.PIXEL_MALI -> {
+                        val gpuFloor = profile.gpu.availableFreqsKhz.firstOrNull { it >= 302_000L }
+                            ?: profile.gpu.availableFreqsKhz.firstOrNull()
+                        gpuFloor?.let { writes += "${profile.gpu.basePath}/scaling_min_freq" to it.toString() }
+                        profile.gpu.availableFreqsKhz.lastOrNull()?.let {
+                            writes += "${profile.gpu.basePath}/scaling_max_freq" to it.toString()
+                        }
+                        if (profile.gpu.hasDvfsPeriod) writes += "${profile.gpu.basePath}/dvfs_period" to "10"
+                        if (profile.gpu.hasShaderPwroffTimeout) writes += "${profile.gpu.basePath}/mcu_shader_pwroff_timeout" to "2500"
                     }
-                    if (profile.gpu.hasDvfsPeriod) writes += "${profile.gpu.basePath}/dvfs_period" to "10"
-                    if (profile.gpu.hasShaderPwroffTimeout) writes += "${profile.gpu.basePath}/mcu_shader_pwroff_timeout" to "2500"
-                } else if (profile.gpu.backend == GpuBackend.EXYNOS_MALI && profile.gpu.availableFreqsKhz.size > 2) {
-                    val gpuFloor = profile.gpu.availableFreqsKhz.firstOrNull { it >= 338_000L }
-                        ?: profile.gpu.availableFreqsKhz[1]
-                    val unlockMax = if (profile.gpu.maxClockNode == "dvfs_max_lock") "0" else profile.gpu.availableFreqsKhz.last().toString()
-                    writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to gpuFloor.toString()
-                    writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to unlockMax
-                    if (profile.gpu.hasHighspeedClock) writes += "${profile.gpu.basePath}/highspeed_clock" to "546000"
-                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "70"
-                    writes += "/dev/stune/top-app/schedtune.prefer_idle" to "1"
-                    writes += "/dev/stune/top-app/schedtune.boost" to "10"
-                    writes += "/dev/stune/foreground/schedtune.prefer_idle" to "1"
+                    GpuBackend.EXYNOS_MALI -> if (profile.gpu.availableFreqsKhz.size > 2) {
+                        val gpuFloor = profile.gpu.availableFreqsKhz.firstOrNull { it >= 338_000L }
+                            ?: profile.gpu.availableFreqsKhz[1]
+                        val unlockMax = if (profile.gpu.maxClockNode == "dvfs_max_lock") "0" else profile.gpu.availableFreqsKhz.last().toString()
+                        writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to gpuFloor.toString()
+                        writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to unlockMax
+                        if (profile.gpu.hasHighspeedClock) writes += "${profile.gpu.basePath}/highspeed_clock" to "546000"
+                        if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "70"
+                        writes += "/dev/stune/top-app/schedtune.prefer_idle" to "1"
+                        writes += "/dev/stune/top-app/schedtune.boost" to "10"
+                        writes += "/dev/stune/foreground/schedtune.prefer_idle" to "1"
+                    }
+                    GpuBackend.ADRENO_KGSL -> if (profile.gpu.availableFreqsKhz.size > 2) {
+                        val gpuFloor = profile.gpu.availableFreqsKhz.firstOrNull { it >= 350_000L }
+                            ?: profile.gpu.availableFreqsKhz[1]
+                        writes += "${profile.gpu.basePath}/devfreq/min_freq" to (gpuFloor * gpuMul).toString()
+                        writes += "${profile.gpu.basePath}/devfreq/max_freq" to (profile.gpu.availableFreqsKhz.last() * gpuMul).toString()
+                        if (profile.gpu.hasAdrenoThrottling) writes += "${profile.gpu.basePath}/throttling" to "1"
+                        if (profile.gpu.hasAdrenoBoost) writes += "${profile.gpu.basePath}/adrenoboost" to "1"
+                    }
+                    GpuBackend.GENERIC_DEVFREQ -> if (profile.gpu.availableFreqsKhz.size > 2) {
+                        val gpuFloor = profile.gpu.availableFreqsKhz[profile.gpu.availableFreqsKhz.size / 4]
+                        writes += "${profile.gpu.basePath}/min_freq" to (gpuFloor * gpuMul).toString()
+                        writes += "${profile.gpu.basePath}/max_freq" to (profile.gpu.availableFreqsKhz.last() * gpuMul).toString()
+                    }
+                    GpuBackend.NONE -> Unit
                 }
                 mifBus?.let { bus ->
                     findBusFreqAtLeast(bus, 1_014_000L)?.let { writes += "${bus.basePath}/${bus.minFreqNode}" to it.toString() }
@@ -1752,32 +1973,44 @@ class KernelRepository(
                     }
                     minFreq?.let { writes += "${c.basePath}/scaling_min_freq" to it.toString() }
                     c.availableFreqsKhz.lastOrNull()?.let { writes += "${c.basePath}/scaling_max_freq" to it.toString() }
-                    if ("schedutil" in c.availableGovernors) {
-                        writes += "${c.basePath}/scaling_governor" to "schedutil"
-                        writes += "${c.basePath}/schedutil/rate_limit_us" to "500"
-                        writes += "${c.basePath}/schedutil/up_rate_limit_us" to "500"
-                        writes += "${c.basePath}/schedutil/down_rate_limit_us" to "5000"
-                    }
+                    writeClusterGovRates(c, "500", "500", "5000")
                 }
-                if (profile.gpu.backend == GpuBackend.PIXEL_MALI && profile.gpu.availableFreqsKhz.size > 3) {
-                    val floor = profile.gpu.availableFreqsKhz.firstOrNull { it >= 467_000L }
-                        ?: profile.gpu.availableFreqsKhz[profile.gpu.availableFreqsKhz.size / 3]
-                    writes += "${profile.gpu.basePath}/scaling_min_freq" to floor.toString()
-                    writes += "${profile.gpu.basePath}/scaling_max_freq" to profile.gpu.availableFreqsKhz.last().toString()
-                    if (profile.gpu.hasDvfsPeriod) writes += "${profile.gpu.basePath}/dvfs_period" to "8"
-                    if (profile.gpu.hasShaderPwroffTimeout) writes += "${profile.gpu.basePath}/mcu_shader_pwroff_timeout" to "4000"
-                    if (profile.gpu.hasIdleHysteresis) writes += "${profile.gpu.basePath}/idle_hysteresis_time" to "4000"
-                } else if (profile.gpu.backend == GpuBackend.EXYNOS_MALI && profile.gpu.availableFreqsKhz.size > 2) {
-                    val floor = profile.gpu.availableFreqsKhz.firstOrNull { it >= 377_000L }
-                        ?: profile.gpu.availableFreqsKhz[profile.gpu.availableFreqsKhz.size / 2]
-                    val unlockMax = if (profile.gpu.maxClockNode == "dvfs_max_lock") "0" else profile.gpu.availableFreqsKhz.last().toString()
-                    writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to floor.toString()
-                    writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to unlockMax
-                    if (profile.gpu.hasHighspeedClock) writes += "${profile.gpu.basePath}/highspeed_clock" to "546000"
-                    if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "70"
-                    writes += "/dev/stune/top-app/schedtune.prefer_idle" to "1"
-                    writes += "/dev/stune/top-app/schedtune.boost" to "10"
-                    writes += "/dev/stune/foreground/schedtune.prefer_idle" to "1"
+                when (profile.gpu.backend) {
+                    GpuBackend.PIXEL_MALI -> if (profile.gpu.availableFreqsKhz.size > 3) {
+                        val floor = profile.gpu.availableFreqsKhz.firstOrNull { it >= 467_000L }
+                            ?: profile.gpu.availableFreqsKhz[profile.gpu.availableFreqsKhz.size / 3]
+                        writes += "${profile.gpu.basePath}/scaling_min_freq" to floor.toString()
+                        writes += "${profile.gpu.basePath}/scaling_max_freq" to profile.gpu.availableFreqsKhz.last().toString()
+                        if (profile.gpu.hasDvfsPeriod) writes += "${profile.gpu.basePath}/dvfs_period" to "8"
+                        if (profile.gpu.hasShaderPwroffTimeout) writes += "${profile.gpu.basePath}/mcu_shader_pwroff_timeout" to "4000"
+                        if (profile.gpu.hasIdleHysteresis) writes += "${profile.gpu.basePath}/idle_hysteresis_time" to "4000"
+                    }
+                    GpuBackend.EXYNOS_MALI -> if (profile.gpu.availableFreqsKhz.size > 2) {
+                        val floor = profile.gpu.availableFreqsKhz.firstOrNull { it >= 377_000L }
+                            ?: profile.gpu.availableFreqsKhz[profile.gpu.availableFreqsKhz.size / 2]
+                        val unlockMax = if (profile.gpu.maxClockNode == "dvfs_max_lock") "0" else profile.gpu.availableFreqsKhz.last().toString()
+                        writes += "${profile.gpu.basePath}/${profile.gpu.minClockNode}" to floor.toString()
+                        writes += "${profile.gpu.basePath}/${profile.gpu.maxClockNode}" to unlockMax
+                        if (profile.gpu.hasHighspeedClock) writes += "${profile.gpu.basePath}/highspeed_clock" to "546000"
+                        if (profile.gpu.hasHighspeedLoad) writes += "${profile.gpu.basePath}/highspeed_load" to "70"
+                        writes += "/dev/stune/top-app/schedtune.prefer_idle" to "1"
+                        writes += "/dev/stune/top-app/schedtune.boost" to "10"
+                        writes += "/dev/stune/foreground/schedtune.prefer_idle" to "1"
+                    }
+                    GpuBackend.ADRENO_KGSL -> if (profile.gpu.availableFreqsKhz.size > 2) {
+                        val floor = profile.gpu.availableFreqsKhz.firstOrNull { it >= 450_000L }
+                            ?: profile.gpu.availableFreqsKhz[profile.gpu.availableFreqsKhz.size / 3]
+                        writes += "${profile.gpu.basePath}/devfreq/min_freq" to (floor * gpuMul).toString()
+                        writes += "${profile.gpu.basePath}/devfreq/max_freq" to (profile.gpu.availableFreqsKhz.last() * gpuMul).toString()
+                        if (profile.gpu.hasAdrenoThrottling) writes += "${profile.gpu.basePath}/throttling" to "0"
+                        if (profile.gpu.hasAdrenoBoost) writes += "${profile.gpu.basePath}/adrenoboost" to "2"
+                    }
+                    GpuBackend.GENERIC_DEVFREQ -> if (profile.gpu.availableFreqsKhz.size > 2) {
+                        val floor = profile.gpu.availableFreqsKhz[profile.gpu.availableFreqsKhz.size / 3]
+                        writes += "${profile.gpu.basePath}/min_freq" to (floor * gpuMul).toString()
+                        writes += "${profile.gpu.basePath}/max_freq" to (profile.gpu.availableFreqsKhz.last() * gpuMul).toString()
+                    }
+                    GpuBackend.NONE -> Unit
                 }
                 mifBus?.let { bus ->
                     findBusFreqAtLeast(bus, 1_352_000L)?.let { writes += "${bus.basePath}/${bus.minFreqNode}" to it.toString() }
