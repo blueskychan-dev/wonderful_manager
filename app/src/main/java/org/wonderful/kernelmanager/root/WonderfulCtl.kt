@@ -17,10 +17,16 @@ object WonderfulCtl {
     @Volatile
     private var binaryPath: String? = null
 
+    @Volatile
+    var magiskbootPath: String? = null
+        private set
+
     fun init(context: Context) {
         val dir = context.applicationInfo.nativeLibraryDir ?: return
         val f = File(dir, "libwonderful_ctl.so")
         binaryPath = if (f.exists()) f.absolutePath else null
+        val mb = File(dir, "libmagiskboot.so")
+        magiskbootPath = if (mb.exists()) mb.absolutePath else null
     }
 
     private suspend fun run(vararg args: String): ShellResult? {

@@ -1836,11 +1836,12 @@ class KernelRepository(
         val fromHex = if (disablePkvm) "574e445f504b564d5f4f46463d3000" else "574e445f504b564d5f4f46463d3100"
         val toHex = if (disablePkvm) "574e445f504b564d5f4f46463d3100" else "574e445f504b564d5f4f46463d3000"
         val targetLabel = if (disablePkvm) "Standard nVHE (pKVM off)" else "Protected KVM (pKVM on)"
+        val bundledMb = WonderfulCtl.magiskbootPath?.let { RootShell.shellQuote(it) } ?: "''"
         val script = """
             set -e
             MB=""
-            for c in /data/adb/ksu/bin/magiskboot /data/adb/ap/bin/magiskboot /data/adb/magisk/magiskboot; do
-                if [ -x "${'$'}c" ]; then MB="${'$'}c"; break; fi
+            for c in $bundledMb /data/adb/ksu/bin/magiskboot /data/adb/ap/bin/magiskboot /data/adb/magisk/magiskboot; do
+                if [ -n "${'$'}c" ] && [ -x "${'$'}c" ]; then MB="${'$'}c"; break; fi
             done
             if [ -z "${'$'}MB" ]; then echo "ERR:magiskboot not found"; exit 2; fi
             SLOT=$(getprop ro.boot.slot_suffix 2>/dev/null || true)
@@ -1855,7 +1856,10 @@ class KernelRepository(
                 cp "${'$'}WORK/boot.img" "/data/adb/wonderful/boot_orig${'$'}SLOT.img"
             fi
             cd "${'$'}WORK"
-            "${'$'}MB" unpack -h boot.img >/dev/null 2>&1
+            if ! "${'$'}MB" unpack boot.img >/dev/null 2>&1; then
+                echo "ERR:failed to unpack boot.img"
+                exit 4
+            fi
             if [ ! -f kernel ]; then echo "ERR:kernel missing in boot.img"; exit 4; fi
             if "${'$'}MB" hexpatch kernel "$toHex" "$toHex" >/dev/null 2>&1; then
                 echo "ALREADY"
@@ -1865,8 +1869,10 @@ class KernelRepository(
                 echo "ERR:Wonderful Kernel v2.6.0+ required for boot-only pKVM toggle"
                 exit 5
             fi
-            "${'$'}MB" repack boot.img new-boot.img >/dev/null 2>&1
-            if [ ! -s new-boot.img ]; then echo "ERR:repack failed"; exit 6; fi
+            if ! "${'$'}MB" repack boot.img new-boot.img >/dev/null 2>&1 || [ ! -s new-boot.img ]; then
+                echo "ERR:repack failed"
+                exit 6
+            fi
             dd if=new-boot.img of="${'$'}BOOT" bs=4096 conv=fsync 2>/dev/null
             echo "OK:${'$'}SLOT"
         """.trimIndent()
