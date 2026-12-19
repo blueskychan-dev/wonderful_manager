@@ -152,7 +152,7 @@ object ProfileTransfer {
             }
         }
         if (uvMap.isNotEmpty()) {
-            warnings += "Contains ${uvMap.size} voltage margin override(s) — verify stability on your silicon"
+            warnings += "Contains ${uvMap.size} voltage margin override(s). Verify stability on your silicon."
         }
 
         val mismatch = currentHw != null &&

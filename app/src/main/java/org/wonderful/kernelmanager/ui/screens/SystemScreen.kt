@@ -194,7 +194,7 @@ fun SystemScreen(
             }
         }
 
-        // 1. Kernel Flasher & Backups (expanded by default — quick access!)
+        // 1. Kernel Flasher & Backups (expanded by default for quick access)
         item {
             val activeSlot = KernelFlasher.normalizeSlot(hw.deviceInfo.activeSlot)
             val inactiveSlot = KernelFlasher.oppositeSlot(activeSlot)
@@ -352,7 +352,7 @@ fun SystemScreen(
                     val pkvmChecked = virt.pkvmDisabledByCmdline || state.pkvmOverrideDisabled
                     val pkvmSubtitle = when {
                         virt.pkvmDisabledByCmdline ->
-                            "Already disabled via kernel cmdline (kvm-arm.mode=${virt.cmdlineKvmMode ?: "default"}) — standard nVHE is active."
+                            "Already disabled via kernel cmdline (kvm-arm.mode=${virt.cmdlineKvmMode ?: "default"}). Standard nVHE is active."
                         state.pkvmOverrideDisabled ->
                             "Overridden to standard nVHE via boot.img patch (keeps vendor_boot & dm-verity stock). Toggle off to restore pKVM."
                         else ->
@@ -900,7 +900,7 @@ fun SystemScreen(
                 if (selinuxOn != null) {
                     SwitchSettingRow(
                         title = "SELinux Enforcing",
-                        subtitle = if (selinuxOn) "Enforcing (recommended)" else "Permissive — debugging only",
+                        subtitle = if (selinuxOn) "Enforcing (recommended)" else "Permissive (debugging only)",
                         checked = selinuxOn,
                         enabled = state.hasRoot,
                         tip = SettingTips.selinuxControl,

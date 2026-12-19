@@ -88,7 +88,7 @@ data class ScriptMetadataHeader(
  * Static safety auditor for user and remote shell scripts.
  *
  * Flags destructive commands, remote code execution, obfuscation, credential/data
- * access, security tampering, and external boot persistence — while also listing
+ * access, security tampering, and external boot persistence, while also listing
  * recognized kernel tuning writes so the user sees what a script actually touches.
  */
 object ScriptAuditor {

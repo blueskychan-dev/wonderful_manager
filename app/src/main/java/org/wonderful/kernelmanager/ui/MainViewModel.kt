@@ -804,7 +804,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(
                         busy = false,
                         pendingScriptReview = PendingScriptReview(
-                            actionTitle = if (existing == null) "Review remote script" else "Remote script changed — re-audit",
+                            actionTitle = if (existing == null) "Review remote script" else "Remote script changed (re-audit)",
                             confirmLabel = if (existing == null) "Save module" else "Approve update",
                             module = mod,
                             audit = audit,

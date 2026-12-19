@@ -314,7 +314,7 @@ fun StatusPill(
     }
 }
 
-/** "KernelSU-Next 3.4.2" — the manager name plus its clean version, no uapi noise. */
+/** "KernelSU-Next 3.4.2": the manager name plus its clean version, no uapi noise. */
 fun rootLabel(features: FeatureFlags): String =
     listOfNotNull(features.rootMethod.displayName, features.rootVersion).joinToString(" ")
 

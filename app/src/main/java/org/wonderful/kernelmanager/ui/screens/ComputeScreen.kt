@@ -187,7 +187,7 @@ fun ComputeScreen(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Text(
-                                    text = "Soft thermal throttling bypassed. Use a phone cooler or short benchmarks only — the device will run hotter. Hardware 115°C emergency trip remains active.",
+                                    text = "Soft thermal throttling bypassed. Use a phone cooler or short benchmarks only, as the device will run hotter. Hardware 115°C emergency trip remains active.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                 )

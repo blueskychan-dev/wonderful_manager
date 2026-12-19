@@ -183,7 +183,7 @@ fun KernelFlasherDialog(
                                     color = MaterialTheme.colorScheme.secondaryContainer,
                                 ) {
                                     Text(
-                                        text = "Use right after an OTA finishes (before rebooting). Patches slot $inactiveSlot so you reboot into the updated OS with Wonderful Kernel and root — no PC or fastboot needed. Make sure this zip matches the OTA's Android/vendor version.",
+                                        text = "Use right after an OTA finishes (before rebooting). Patches slot $inactiveSlot so you reboot into the updated OS with Wonderful Kernel and root, with no PC or fastboot needed. Make sure this zip matches the OTA's Android/vendor version.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                                         modifier = Modifier.padding(10.dp),

@@ -662,7 +662,7 @@ fun ScriptReviewWarningDialog(
                             text = if (audit.hasCritical) {
                                 "Suspicious or destructive commands detected!"
                             } else {
-                                "Root execution warning — verify source & actions"
+                                "Root execution warning: verify source & actions"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,

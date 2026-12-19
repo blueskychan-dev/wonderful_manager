@@ -1216,7 +1216,7 @@ class KernelRepository(
      * - Raises vm.max_map_count to 524288 for large dyld shared caches & Mach-O maps.
      * - Enables THP madvise so AVF crosvm (--hugepages) / QEMU / ikernel use 2 MB hugepages.
      * - Applies persistent Mali-G715 DVFS tuning (8 ms poll, 4 ms shader wake timeout,
-     *   467 MHz floor) — measured on Pixel 9 Pro XL to cut iDroid worst-case frame
+     *   467 MHz floor), measured on Pixel 9 Pro XL to cut iDroid worst-case frame
      *   spikes by ~42-55% while drawing lower total SoC power than stock (capacity_headroom
      *   was removed because Pixel PowerHAL resets it to 0).
      * - Sets kvm.halt_poll_ns=500000 for snappy KVM/pKVM vCPU wake latency.
@@ -1563,7 +1563,7 @@ class KernelRepository(
     /**
      * Adjusts soft thermal throttling without ever touching 115°C hardware hot/critical trips.
      * Supports Pixel vendor.thermal-hal and Exynos TMU/IPA passive control trips.
-     * Session-only by design — resets to Stock automatically on reboot.
+     * Session-only by design; resets to Stock automatically on reboot.
      */
     suspend fun setThermalMode(profile: HardwareProfile, mode: ThermalMode): Pair<Boolean, ThermalMode> {
         if (!RootShell.isRootAvailable || !profile.thermalControl.supported) {
@@ -2129,7 +2129,7 @@ class KernelRepository(
         val out = res.stdout.trim()
         return when {
             out.contains("ALREADY") -> true to "Already configured for $targetLabel (reboot if not active yet)"
-            out.contains("OK:") -> true to "Patched boot for $targetLabel — reboot to apply"
+            out.contains("OK:") -> true to "Patched boot for $targetLabel. Reboot to apply."
             else -> {
                 val err = out.lineSequence().firstOrNull { it.startsWith("ERR:") }?.removePrefix("ERR:")
                     ?: "Failed to patch boot partition"

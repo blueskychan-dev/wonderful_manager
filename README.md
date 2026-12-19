@@ -35,16 +35,16 @@ Built primarily for **Wonderful Kernel** on Google Pixel 9 series (`zumapro` / T
 | Area | Wonderful Kernel (Tensor G4 / Exynos 9810) | Rooted Stock / Third-Party Kernel | Non-Rooted |
 | --- | --- | --- | --- |
 | CPU clusters, governors, `walt` / `schedutil` rate limits, `sched_bore` & Time-in-State | Full | Full | Read-only (where readable) |
-| GPU clocks, governor & DVFS | Pixel Mali / Exynos Mali | Adreno KGSL (throttling, boost, `default_pwrlevel`, force clk/bus) & generic devfreq | — |
-| SoC devfreq buses (MIF, DSU, INT, LLCC) | Full | Where exposed | — |
-| Quick profiles, Per-App Profiles & Quick Settings tiles | Full | Full | — |
+| GPU clocks, governor & DVFS | Pixel Mali / Exynos Mali | Adreno KGSL (throttling, boost, `default_pwrlevel`, force clk/bus) & generic devfreq | - |
+| SoC devfreq buses (MIF, DSU, INT, LLCC) | Full | Where exposed | - |
+| Quick profiles, Per-App Profiles & Quick Settings tiles | Full | Full | - |
 | Audited Script Modules (Git/raw URL sync, `.sh`, raw text) & shared JSON profiles | Full | Full | Review only |
 | Memory, ZRAM resize/algorithm, MGLRU, I/O, TCP BBR, Wakeup Sources & Kernel Logs | Full | Full | Read-only |
 | Charging controls | Hardware bypass, wattage/voltage/stop limits | Writable stock `input_suspend`, `batt_slate_mode`, `charging_enabled`, `constant_charge_current_max` | Telemetry only |
-| Voltage margins & live ASV/ECT FV tables | Supercall / Exynos `percent_margin` | Hidden when unsupported | — |
+| Voltage margins & live ASV/ECT FV tables | Supercall / Exynos `percent_margin` | Hidden when unsupported | - |
 | Kernel identity & P-256 signature verification | Root-only supercall (`docs/BUILD_INFO.md`) | Standard `uname` / `/proc/version` | Standard `uname` |
-| Pixel boot-only pKVM (`nVHE`) toggle | Bundled `magiskboot` (Tensor) | Hidden | — |
-| AnyKernel3 `.zip` flasher (Active & Inactive A/B After-OTA slot) & Apply on Boot | Full | Full | — |
+| Pixel boot-only pKVM (`nVHE`) toggle | Bundled `magiskboot` (Tensor) | Hidden | - |
+| AnyKernel3 `.zip` flasher (Active & Inactive A/B After-OTA slot) & Apply on Boot | Full | Full | - |
 | Device, battery health, UFS wear & live monitor | Full | Full | Basic Android APIs |
 
 ## Key Capabilities
@@ -76,20 +76,20 @@ To rebuild the native `libwonderful_ctl.so` helper, see [native/](native/).
 Created and maintained by **[Phapoom Saksri (@blueskychan-dev)](https://github.com/blueskychan-dev)**.
 
 Related kernel repositories:
-- [wonderful-mobile/android_kernel_google_zumapro](https://github.com/wonderful-mobile/android_kernel_google_zumapro) — Wonderful Kernel for Pixel 9 series (`zumapro`)
-- [wonderful-mobile/android_kernel_samsung_exynos9810](https://github.com/wonderful-mobile/android_kernel_samsung_exynos9810) — Wonderful Kernel for Galaxy S9 / S9+ / Note 9 (`exynos9810`)
-- [wonderful-mobile/android_kernel_samsung_a23xq](https://github.com/wonderful-mobile/android_kernel_samsung_a23xq) — Wonderful Kernel for Galaxy A23 5G (`a23xq`)
+- [wonderful-mobile/android_kernel_google_zumapro](https://github.com/wonderful-mobile/android_kernel_google_zumapro): Wonderful Kernel for Pixel 9 series (`zumapro`)
+- [wonderful-mobile/android_kernel_samsung_exynos9810](https://github.com/wonderful-mobile/android_kernel_samsung_exynos9810): Wonderful Kernel for Galaxy S9 / S9+ / Note 9 (`exynos9810`)
+- [wonderful-mobile/android_kernel_samsung_a23xq](https://github.com/wonderful-mobile/android_kernel_samsung_a23xq): Wonderful Kernel for Galaxy A23 5G (`a23xq`)
 
 Upstream projects and contributors whose work this app integrates with or builds upon:
-- **[Sultan Alsawaf (kerneltoast)](https://github.com/kerneltoast/android_kernel_google_tensynos)** — Tensynos kernel optimizations and CASS scheduler
-- **[Ante0](https://github.com/Ante0/android_kernel_google_tensynos)** — Android 17 CP4A-LTS tensynos rebase and Pixel tooling
-- **[KernelSU-Next (rifsxd)](https://github.com/KernelSU-Next/KernelSU-Next)** — Kernel-based root framework, UAPI, and icons
-- **[weishu (tiann)](https://github.com/tiann/iDroid)** — KernelSU and iDroid native iOS compatibility layer
-- **[simonpunk](https://gitlab.com/simonpunk/susfs4ksu)** — SUSFS root and mount hiding subsystem
-- **[maxsteeel](https://github.com/maxsteeel/nomount)** — NoMount VFS path redirection
-- **[ravindu644](https://github.com/ravindu644/Droidspaces-OSS)** — Droidspaces Linux container runtime
-- **[Google BBR Team](https://github.com/google/bbr)** — BBRv3 congestion control and TCP PLB
-- **[osm0sis](https://github.com/osm0sis/AnyKernel3)** & **[topjohnwu](https://github.com/topjohnwu/Magisk)** — AnyKernel3 installer format and `magiskboot`
+- **[Sultan Alsawaf (kerneltoast)](https://github.com/kerneltoast/android_kernel_google_tensynos)**: Tensynos kernel optimizations and CASS scheduler
+- **[Ante0](https://github.com/Ante0/android_kernel_google_tensynos)**: Android 17 CP4A-LTS tensynos rebase and Pixel tooling
+- **[KernelSU-Next (rifsxd)](https://github.com/KernelSU-Next/KernelSU-Next)**: Kernel-based root framework, UAPI, and icons
+- **[weishu (tiann)](https://github.com/tiann/iDroid)**: KernelSU and iDroid native iOS compatibility layer
+- **[simonpunk](https://gitlab.com/simonpunk/susfs4ksu)**: SUSFS root and mount hiding subsystem
+- **[maxsteeel](https://github.com/maxsteeel/nomount)**: NoMount VFS path redirection
+- **[ravindu644](https://github.com/ravindu644/Droidspaces-OSS)**: Droidspaces Linux container runtime
+- **[Google BBR Team](https://github.com/google/bbr)**: BBRv3 congestion control and TCP PLB
+- **[osm0sis](https://github.com/osm0sis/AnyKernel3)** & **[topjohnwu](https://github.com/topjohnwu/Magisk)**: AnyKernel3 installer format and `magiskboot`
 
 ## License
 

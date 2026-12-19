@@ -51,7 +51,7 @@ object SettingTips {
     val voltageMargins = SettingTip(
         title = "ACPM Voltage Margins & ASV FV Tables",
         description = "Applies per-domain voltage offsets in 6.25 mV steps on unlocked Exynos/dev-fused Tensor ACPM firmware, and reads live factory ASV / ECT frequency-voltage tables via Wonderful Kernel's root-only supercall. On production Tensor G4 silicon, ACPM firmware rejects margin writes (rej-margin-cmd) and write-protects APM SRAM, so FV tables remain read-only.",
-        caution = "On devices where ACPM accepts voltage writes (such as Exynos 9810), aggressive undervolting can cause freezes or reboots — step down slowly (-12.5 mV at a time) and stress-test before enabling Apply UV on Boot.",
+        caution = "On devices where ACPM accepts voltage writes (such as Exynos 9810), aggressive undervolting can cause freezes or reboots. Step down slowly (-12.5 mV at a time) and stress-test before enabling Apply UV on Boot.",
     )
 
     val odpmRails = SettingTip(
@@ -91,7 +91,7 @@ object SettingTips {
     val ufsHealth = SettingTip(
         title = "UFS Storage Health",
         description = "Queries the UFS controller health descriptor: Life Time Estimation A/B (flash NAND wear in 10% buckets) and Pre-EOL Info (remaining reserved spare blocks).",
-        caution = "Pre-EOL 'Warning' or 'Urgent' indicates the flash chip is running low on spare blocks — back up important data promptly.",
+        caution = "Pre-EOL 'Warning' or 'Urgent' indicates the flash chip is running low on spare blocks. Back up important data promptly.",
     )
 
     val bclCounters = SettingTip(
@@ -102,7 +102,7 @@ object SettingTips {
     val zramAlgo = SettingTip(
         title = "ZRAM Compression Algorithm",
         description = "Changes how swapped memory pages are compressed in RAM. lz4/lzo-rle are fastest with lowest CPU overhead; zstd achieves higher compression ratios so more apps stay resident in memory.",
-        caution = "Switching algorithms performs a live swapoff, reset, and swapon. Briefly pauses while swapped pages are moved back to RAM — avoid switching when free RAM is critically low.",
+        caution = "Switching algorithms performs a live swapoff, reset, and swapon. It briefly pauses while swapped pages are moved back to RAM, so avoid switching when free RAM is critically low.",
     )
 
     val mglru = SettingTip(
@@ -138,7 +138,7 @@ object SettingTips {
     val profileBackup = SettingTip(
         title = "Profile Import / Export",
         description = "Exports your current tuning profile, saved sysfs tweaks, voltage margins, and boot preferences to a portable JSON file via Android's document picker, or imports one back.",
-        caution = "Never blindly apply voltage margins exported from another device or even another unit of the same model — silicon voltage tolerances vary per chip.",
+        caution = "Never blindly apply voltage margins exported from another device or even another unit of the same model, as silicon voltage tolerances vary per chip.",
     )
 
     val kernelFlasher = SettingTip(

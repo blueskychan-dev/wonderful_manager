@@ -74,7 +74,7 @@ class ApplyOnBootService : Service() {
             val uvMap = store.getSavedVoltageMargins()
             if (uvMap.isNotEmpty()) {
                 if (store.uvBootApplyInProgress) {
-                    // Previous boot crashed before voltage apply finished — back off safely.
+                    // Previous boot crashed before voltage apply finished; back off safely.
                     store.uvBootGuardTripped = true
                     store.uvBootApplyInProgress = false
                     uvStatus = " (UV skipped by boot-loop guard)"
